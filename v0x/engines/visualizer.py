@@ -1,0 +1,283 @@
+"""XSS-safe Dual-Diff and Interactive Mindmap visualizers with AST overwrite, 2MB fallback, and privacy gates."""
+
+from __future__ import annotations
+
+from importlib import resources
+import json
+import os
+from pathlib import Path
+import tempfile
+from typing import Any, Sequence
+
+from jinja2 import Environment, StrictUndefined
+
+from v0x.core.schemas import DualDiffReport, MindmapNodeMeta, PRDSpec
+from v0x.infra.ast_indexer import ASTIndex
+from v0x.infra.privacy_scanner import scan_paths, scan_text_content
+
+_DEFAULT_MAX_SOURCE_BYTES = 2 * 1024 * 1024  # 2 MiB browser OOM guard
+_DEGRADED_WINDOW_LINES = 120
+
+_JINJA_ENV = Environment(
+    undefined=StrictUndefined,
+    autoescape=False,
+    keep_trailing_newline=True,
+)
+
+
+class VisualizerError(RuntimeError):
+    """Structured error raised when visual artifact rendering fails privacy or I/O checks."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(f"[{code}] {message}")
+        self.code = code
+        self.message = message
+
+
+def safe_embed_json(payload: Any) -> str:
+    """Serialize JSON safely for embedding inside `<script type="application/json">`."""
+    raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    return (
+        raw.replace("&", "\\u0026")
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("\u2028", "\\u2028")
+        .replace("\u2029", "\\u2029")
+    )
+
+
+def _load_html_template(filename: str) -> str:
+    return resources.files("v0x").joinpath("templates", filename).read_text(encoding="utf-8")
+
+
+def _atomic_write_utf8(path: Path, content: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(content)
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def _is_inside_v0x_dir(output_path: Path, repo_root: Path | None) -> bool:
+    resolved_out = output_path.resolve(strict=False)
+    if repo_root is not None:
+        v0x_dir = (repo_root.resolve(strict=False) / ".v0x").resolve(strict=False)
+        if resolved_out.is_relative_to(v0x_dir):
+            return True
+    return ".v0x" in resolved_out.parts
+
+
+def _write_and_verify_html(
+    html: str,
+    output_path: Path,
+    *,
+    repo_root: Path | None = None,
+) -> Path:
+    """Partitioned privacy self-check: `.v0x/` uses scan_text_content; publishable dirs use scan_paths."""
+    resolved_out = Path(output_path).resolve(strict=False)
+    in_v0x = _is_inside_v0x_dir(resolved_out, repo_root)
+
+    if in_v0x or repo_root is None:
+        rep = scan_text_content(html, f"<{resolved_out.name}>")
+        if not rep.passed:
+            details = "; ".join(f"{v.category}:{v.line_number or 0}" for v in rep.violations[:5])
+            raise VisualizerError(
+                "VISUALIZER_PRIVACY_BLOCKED",
+                f"Rendered visual report {resolved_out.name} failed content privacy check: {details}",
+            )
+        _atomic_write_utf8(resolved_out, html)
+        return resolved_out
+
+    # Publishable directory (e.g. docs/bootstrap_audit/ or docs/v0x_audit/) -> write & verify via scan_paths
+    resolved_repo = Path(repo_root).resolve(strict=False)
+    _atomic_write_utf8(resolved_out, html)
+    if resolved_out.is_relative_to(resolved_repo):
+        rel = resolved_out.relative_to(resolved_repo).as_posix()
+        rep = scan_paths(resolved_repo, [rel])
+    else:
+        rep = scan_text_content(html, f"<{resolved_out.name}>")
+
+    if not rep.passed:
+        try:
+            resolved_out.unlink()
+        except OSError:
+            pass
+        details = "; ".join(f"{v.category}:{v.file_relpath}:{v.line_number or 0}" for v in rep.violations[:5])
+        raise VisualizerError(
+            "VISUALIZER_PRIVACY_BLOCKED",
+            f"Publishable visual artifact failed scan_paths privacy check and was removed: {details}",
+        )
+    return resolved_out
+
+
+def render_dual_diff_html(
+    report: DualDiffReport,
+    output_path: Path,
+    *,
+    repo_root: Path | None = None,
+) -> Path:
+    """Render lightweight XSS-safe Dual-Diff report HTML with partitioned privacy check."""
+    template = _JINJA_ENV.from_string(_load_html_template("dual_diff_report.html"))
+    payload_json = safe_embed_json(report.model_dump(mode="json"))
+    html = template.render(payload_json=payload_json)
+    return _write_and_verify_html(html, output_path, repo_root=repo_root)
+
+
+def _extract_120_line_window(file_text: str, start_line: int | None, end_line: int | None) -> tuple[int, str]:
+    lines = file_text.splitlines()
+    total = len(lines)
+    if total == 0:
+        return 1, ""
+    s = max(1, start_line or 1)
+    e = max(s, min(total, end_line or s))
+    span = e - s + 1
+    if span >= _DEGRADED_WINDOW_LINES:
+        w_start = s
+        w_end = min(total, s + _DEGRADED_WINDOW_LINES - 1)
+    else:
+        pad = (_DEGRADED_WINDOW_LINES - span) // 2
+        w_start = max(1, s - pad)
+        w_end = min(total, w_start + _DEGRADED_WINDOW_LINES - 1)
+        if w_end - w_start + 1 < _DEGRADED_WINDOW_LINES:
+            w_start = max(1, w_end - _DEGRADED_WINDOW_LINES + 1)
+    return w_start, "\n".join(lines[w_start - 1 : w_end])
+
+
+def _normalize_and_overwrite_nodes(
+    project_name: str,
+    v0_prd: PRDSpec,
+    nodes: Sequence[MindmapNodeMeta],
+    ast_index: ASTIndex,
+) -> list[MindmapNodeMeta]:
+    """Deterministically overwrite line ranges, file paths, and direct edges from ASTIndex."""
+    root_id = f"project::{project_name}"
+    node_map: dict[str, MindmapNodeMeta] = {}
+
+    for node in nodes:
+        if node.entity_id in ast_index.entities:
+            fp = ast_index.entities[node.entity_id]
+            updated = node.model_copy(
+                update={
+                    "language": fp.language,
+                    "file_relpath": fp.file_path,
+                    "start_line": fp.start_line,
+                    "end_line": fp.end_line,
+                    "downstream_entity_ids": list(fp.direct_downstream_ids),
+                }
+            )
+            node_map[node.entity_id] = updated
+        else:
+            node_map[node.entity_id] = node
+
+    if root_id not in node_map:
+        node_map[root_id] = MindmapNodeMeta(
+            entity_id=root_id,
+            parent_entity_id=None,
+            node_kind="project",
+            label=project_name,
+            responsibility_summary=v0_prd.business_goal,
+        )
+
+    v0_mod_ids = {m.entity_id for m in v0_prd.modules}
+    # Fill any AST entities omitted by the model so the mindmap is 100% complete
+    for eid, fp in sorted(ast_index.entities.items()):
+        if fp.is_empty_package_marker and eid not in v0_mod_ids:
+            continue
+        if eid in node_map:
+            continue
+        if fp.entity_type == "module":
+            parent_id: str | None = root_id
+            label = eid
+        elif fp.entity_type == "type_container":
+            parent_id = fp.file_path
+            label = eid.split("::")[-1]
+        else:
+            parent_id = fp.owner_type_id if (fp.owner_type_id and fp.owner_type_id in ast_index.entities) else fp.file_path
+            label = eid.split("::")[-1]
+        node_map[eid] = MindmapNodeMeta(
+            entity_id=eid,
+            parent_entity_id=parent_id,
+            node_kind=fp.entity_type,
+            label=label,
+            language=fp.language,
+            file_relpath=fp.file_path,
+            start_line=fp.start_line,
+            end_line=fp.end_line,
+            responsibility_summary=ast_index.signatures.get(eid, eid),
+            downstream_entity_ids=list(fp.direct_downstream_ids),
+        )
+
+    # Order deterministically: project root first, then modules, type_containers, functions, variables
+    kind_order = {"project": 0, "module": 1, "type_container": 2, "function": 3, "variable": 4}
+    return sorted(node_map.values(), key=lambda n: (kind_order.get(n.node_kind, 9), n.entity_id))
+
+
+def render_interactive_mindmap_html(
+    project_name: str,
+    v0_prd: PRDSpec,
+    nodes: Sequence[MindmapNodeMeta],
+    ast_index: ASTIndex,
+    workspace_root: Path,
+    output_path: Path,
+    *,
+    repo_root: Path | None = None,
+    audit_summary: dict[str, Any] | None = None,
+    max_total_source_bytes: int = _DEFAULT_MAX_SOURCE_BYTES,
+) -> Path:
+    """Render XSS-safe interactive mindmap HTML with AST deterministic line/edge overwrite and 2MB fallback."""
+    resolved_ws = Path(workspace_root).resolve(strict=False)
+    normalized_nodes = _normalize_and_overwrite_nodes(project_name, v0_prd, nodes, ast_index)
+
+    # Collect unique relative source files (NEVER leak host absolute paths!)
+    referenced_relpaths = sorted({n.file_relpath for n in normalized_nodes if n.file_relpath})
+    file_texts: dict[str, str] = {}
+    total_source_bytes = 0
+    for rel in referenced_relpaths:
+        fp = (resolved_ws / rel).resolve(strict=False)
+        if not fp.is_relative_to(resolved_ws) or not fp.is_file() or fp.is_symlink():
+            continue
+        raw = fp.read_bytes()
+        total_source_bytes += len(raw)
+        file_texts[rel] = raw.decode("utf-8", errors="replace").replace("\r\n", "\n")
+
+    source_degraded = total_source_bytes > max_total_source_bytes
+    embedded_sources: dict[str, str] = {}
+    entity_windows: dict[str, dict[str, Any]] = {}
+
+    if not source_degraded:
+        embedded_sources = file_texts
+    else:
+        for node in normalized_nodes:
+            if not node.file_relpath or node.file_relpath not in file_texts:
+                continue
+            w_start, w_content = _extract_120_line_window(
+                file_texts[node.file_relpath],
+                node.start_line,
+                node.end_line,
+            )
+            entity_windows[node.entity_id] = {
+                "window_start_line": w_start,
+                "content": w_content,
+            }
+
+    payload: dict[str, Any] = {
+        "project_name": project_name,
+        "source_degraded": source_degraded,
+        "total_source_bytes": total_source_bytes,
+        "nodes": [n.model_dump(mode="json") for n in normalized_nodes],
+        "source_files": embedded_sources,
+        "entity_source_windows": entity_windows,
+        "audit_summary": audit_summary or {},
+    }
+
+    template = _JINJA_ENV.from_string(_load_html_template("interactive_mindmap.html"))
+    payload_json = safe_embed_json(payload)
+    html = template.render(payload_json=payload_json)
+    return _write_and_verify_html(html, output_path, repo_root=repo_root)
