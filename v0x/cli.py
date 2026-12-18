@@ -1,4 +1,4 @@
-"""V0x CLI entry point supporting 10 core protocol/ops commands (expanded to 12 in M8)."""
+"""Minimalist 3-command user facade + 9 hidden protocol/ops commands (12 total)."""
 
 from __future__ import annotations
 
@@ -10,23 +10,42 @@ from typing import Any, Optional
 import typer
 
 from v0x import __version__
+from v0x.core.autopilot import run_autopilot
 from v0x.core.protocol_broker import ProtocolBrokerError
 from v0x.core.state_machine import StateMachineError, V0xStateMachine
+from v0x.drivers.auto_driver import DriverError
 from v0x.engines.test_runner import SandboxError
 from v0x.infra.git_publisher import PublishError, publish_milestone
 from v0x.infra.worktree_manager import WorktreeError
 from v0x.integrations.mcp_server import run_mcp_stdio
 from v0x.integrations.skill_installer import (
-    LauncherMode,
     SkillInstallError,
-    TargetClient,
     install_skill,
+    setup_global,
+    teardown_global,
     uninstall_skill,
+)
+
+_KNOWN_COMMANDS: frozenset[str] = frozenset(
+    {
+        "run",
+        "setup",
+        "status",
+        "init",
+        "next",
+        "submit",
+        "sandbox",
+        "decide",
+        "publish",
+        "install-skill",
+        "uninstall-skill",
+        "mcp-serve",
+    }
 )
 
 app = typer.Typer(
     name="v0x",
-    help="V0x — From rock-solid v0 to verified convergence across any language.",
+    help='V0x — From rock-solid v0 to verified convergence. Quickstart: `v0x "Your goal"`',
     no_args_is_help=True,
 )
 
@@ -86,6 +105,82 @@ def _root_callback(
     """V0x CLI root callback."""
 
 
+# ==========================================
+# 3 User-Facing Minimalist Commands
+# ==========================================
+
+
+@app.command("run")
+def run_cmd(
+    goal: str = typer.Argument(..., help="Natural-language requirement or optimization goal."),
+    mode: str = typer.Option("auto", "--mode", help="Execution mode: auto|greenfield|brownfield|self_bootstrap."),
+    driver: str = typer.Option("auto", "--driver", help="Sub-agent driver: auto|http|claude-cli|codex-cli|mock."),
+    auto: bool = typer.Option(True, "--auto/--interactive", help="Hands-off autopilot vs Smart V0 Gate prompts."),
+    target_languages: Optional[str] = typer.Option(
+        None, "--target-languages", help="Comma-separated canonical lowercase languages."
+    ),
+    project_root: Path = typer.Option(Path("."), "--project-root", help="Target directory (auto-inits Git if needed)."),
+    json_output: bool = typer.Option(False, "--json", help="Emit JSON output to stdout."),
+) -> None:
+    """Run one-command end-to-end V0 -> V1 -> ... -> Vn autonomous convergence."""
+    langs = [x.strip().lower() for x in target_languages.split(",") if x.strip()] if target_languages else None
+    prompt_fn = (lambda msg: typer.prompt(msg)) if not auto else None
+    try:
+        summary = run_autopilot(
+            project_root,
+            goal,
+            mode=mode,
+            driver=driver,
+            auto_approve=auto,
+            interactive_prompt_fn=prompt_fn,
+            target_languages=langs,
+        )
+    except (StateMachineError, DriverError, WorktreeError, ProtocolBrokerError, SandboxError) as exc:
+        _emit_error(exc.code, exc.message, json_output=json_output)
+        return
+    _emit(summary, json_output=json_output)
+
+
+@app.command("setup")
+def setup_cmd(
+    global_install: bool = typer.Option(
+        True, "--global/--project", help="Register globally in user AI IDE configs or into current project."
+    ),
+    target: str = typer.Option("all", "--target", help="Target client: claude|cursor|codex|all."),
+    launcher: str = typer.Option("v0x", "--launcher", help="MCP launcher command: v0x|uv."),
+    uninstall: bool = typer.Option(False, "--uninstall", help="Remove V0x registration cleanly."),
+    project_root: Path = typer.Option(Path("."), "--project-root", help="Project root (used with --project)."),
+    home_dir: Optional[Path] = typer.Option(None, "--home-dir", hidden=True, help="Override home directory."),
+    json_output: bool = typer.Option(False, "--json", help="Emit JSON output to stdout."),
+) -> None:
+    """One-time non-destructive setup (or teardown) for Claude Code, Cursor, and Codex."""
+    try:
+        if global_install:
+            if uninstall:
+                items = teardown_global(target=target, home_dir=home_dir)  # type: ignore[arg-type]
+                _emit({"ok": True, "scope": "global", "action": "uninstall", "removed": items}, json_output=json_output)
+            else:
+                items = setup_global(
+                    target=target,  # type: ignore[arg-type]
+                    launcher=launcher,  # type: ignore[arg-type]
+                    home_dir=home_dir,
+                )
+                _emit({"ok": True, "scope": "global", "action": "install", "installed": items}, json_output=json_output)
+        else:
+            if uninstall:
+                items = uninstall_skill(project_root, target=target)  # type: ignore[arg-type]
+                _emit({"ok": True, "scope": "project", "action": "uninstall", "removed": items}, json_output=json_output)
+            else:
+                items = install_skill(
+                    project_root,
+                    target=target,  # type: ignore[arg-type]
+                    launcher=launcher,  # type: ignore[arg-type]
+                )
+                _emit({"ok": True, "scope": "project", "action": "install", "installed": items}, json_output=json_output)
+    except SkillInstallError as exc:
+        _emit_error(exc.code, exc.message, json_output=json_output)
+
+
 @app.command("status")
 def status_cmd(
     session_id: Optional[str] = typer.Option(None, "--session-id", help="Session ID (defaults to latest)."),
@@ -100,6 +195,11 @@ def status_cmd(
         _emit_error(exc.code, exc.message, json_output=json_output)
         return
     _emit(res, json_output=json_output)
+
+
+# ==========================================
+# 9 Hidden Low-Level Protocol & Ops Commands
+# ==========================================
 
 
 @app.command("init", hidden=True)
@@ -215,7 +315,7 @@ def decide_cmd(
     project_root: Path = typer.Option(Path("."), "--project-root", help="Target project root."),
     json_output: bool = typer.Option(False, "--json", help="Emit JSON output to stdout."),
 ) -> None:
-    """Submit a HumanDecisionPayload (`lock_v0`, `continue_refining`, `resume`, `abort`)."""
+    """Submit a HumanDecisionPayload (`lock_v0`, `continue_refining`, `resume`, or `abort`)."""
     raw_dec = load_json_option(decision_json)
     try:
         sm = V0xStateMachine(project_root)
@@ -296,8 +396,16 @@ def mcp_serve_cmd() -> None:
     run_mcp_stdio()
 
 
+def normalize_cli_argv(argv: list[str]) -> list[str]:
+    """Inject `run` automatically when first argument is a natural-language goal."""
+    if len(argv) >= 2 and not argv[1].startswith("-") and argv[1] not in _KNOWN_COMMANDS:
+        return [argv[0], "run", *argv[1:]]
+    return argv
+
+
 def main() -> None:
     """Console entry point for `v0x` and `python -m v0x`."""
+    sys.argv = normalize_cli_argv(sys.argv)
     app()
 
 
