@@ -985,7 +985,7 @@ class PatchCommitReport(BaseModel):
 class MindmapNodeMeta(BaseModel):
     entity_id: str
     parent_entity_id: Optional[str] = None
-    node_kind: Literal["project", "module", "type_container", "function", "variable"]
+    node_kind: Literal["project", "submodule", "module", "type_container", "function", "variable"]
     label: str
     language: Optional[str] = None
     file_relpath: Optional[str] = None

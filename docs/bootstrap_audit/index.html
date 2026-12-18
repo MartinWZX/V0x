@@ -1,0 +1,263 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>V0x Full-Lifecycle Visual Evolution</title>
+  <style>
+    :root {
+      --bg: #0b1120;
+      --panel: #111827;
+      --card: #0f172a;
+      --border: #1f2937;
+      --text: #e5e7eb;
+      --muted: #9ca3af;
+      --accent: #38bdf8;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --err: #ef4444;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 24px;
+      background: var(--bg);
+      color: var(--text);
+      font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      line-height: 1.5;
+    }
+    .container { max-width: 1160px; margin: 0 auto; }
+    .hero {
+      background: linear-gradient(135deg, #0f172a 0%, #172554 100%);
+      border: 1px solid #1e40af;
+      border-radius: 12px;
+      padding: 20px 24px;
+      margin-bottom: 20px;
+    }
+    .hero h1 { margin: 0 0 6px; font-size: 22px; }
+    .hero-meta { color: #bae6fd; font-size: 13px; }
+    .pipeline {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 12px;
+      margin-bottom: 22px;
+    }
+    @media (max-width: 820px) { .pipeline { grid-template-columns: 1fr; } }
+    .stage-box {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px;
+      border-top: 3px solid var(--accent);
+    }
+    .stage-box.s2 { border-top-color: #22c55e; }
+    .stage-box.s3 { border-top-color: #f59e0b; }
+    .stage-box.s4 { border-top-color: #a855f7; }
+    .stage-num { font-size: 11px; text-transform: uppercase; color: var(--muted); font-weight: 700; }
+    .stage-title { font-size: 15px; font-weight: 700; margin: 4px 0 6px; }
+    .stage-desc { font-size: 12px; color: var(--muted); }
+    .section {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 18px 20px;
+      margin-bottom: 16px;
+    }
+    .section h2 {
+      margin: 0 0 12px;
+      font-size: 16px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .cards {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+      gap: 12px;
+    }
+    .item-card {
+      display: block;
+      text-decoration: none;
+      color: var(--text);
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px 14px;
+      transition: border-color 0.15s, transform 0.15s;
+    }
+    .item-card:hover { border-color: var(--accent); transform: translateY(-1px); }
+    .item-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      font-weight: 700;
+      font-size: 14px;
+    }
+    .badge {
+      font-size: 11px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: #1e3a8a;
+      color: #dbeafe;
+      font-weight: 600;
+    }
+    .badge.ok { background: #14532d; color: #dcfce7; }
+    .badge.err { background: #7f1d1d; color: #fee2e2; }
+    .badge.warn { background: #78350f; color: #fef3c7; }
+    .item-sub { margin-top: 6px; font-size: 12px; color: var(--muted); }
+    .stats {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin-top: 10px;
+    }
+    .stat {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 14px;
+      min-width: 150px;
+    }
+    .stat-k { font-size: 11px; color: var(--muted); }
+    .stat-v { font-size: 18px; font-weight: 700; color: var(--accent); }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="hero">
+      <h1 id="hero-title">V0x Evolution Timeline</h1>
+      <div id="hero-meta" class="hero-meta"></div>
+      <div id="stats-row" class="stats"></div>
+    </div>
+
+    <div class="pipeline">
+      <div class="stage-box">
+        <div class="stage-num">Layer 1 · Upper Half</div>
+        <div class="stage-title">PRD Iterative Refinement</div>
+        <div class="stage-desc">Agent 1C / 1A / 1B iterative drafts &amp; dual-diffs until 100% alignment.</div>
+      </div>
+      <div class="stage-box s2">
+        <div class="stage-num">Golden Anchor</div>
+        <div class="stage-title">PRD v0 Blueprint (100%)</div>
+        <div class="stage-desc">Immutable specification tree rooted at PRD v0 with boundaries &amp; module contracts.</div>
+      </div>
+      <div class="stage-box s3">
+        <div class="stage-num">Layer 2 · Lower Half</div>
+        <div class="stage-title">Code Convergence Loop</div>
+        <div class="stage-desc">T1–T5 sandbox tests, 4D freeze patching, SQLite WAL cache hits &amp; semantic judge.</div>
+      </div>
+      <div class="stage-box s4">
+        <div class="stage-num">Final Delivery</div>
+        <div class="stage-title">Converged vn Mindmap</div>
+        <div class="stage-desc">Interactive SVG architecture map (PRD v0 -> submodules -> modules -> functions/globals).</div>
+      </div>
+    </div>
+
+    <div class="section">
+      <h2>1. Upper-Half Requirement Refinement Diffs (Drafts -> 100% v0)</h2>
+      <div id="draft-cards" class="cards"></div>
+    </div>
+
+    <div class="section">
+      <h2>2. Locked Golden PRD v0 Blueprint</h2>
+      <div id="v0-cards" class="cards"></div>
+    </div>
+
+    <div class="section">
+      <h2>3. Lower-Half Code Convergence Rounds (v1 -> v2 -> ... -> vn)</h2>
+      <div id="round-cards" class="cards"></div>
+    </div>
+
+    <div class="section">
+      <h2>4. Final Converged vn Interactive Architecture Mindmap</h2>
+      <div id="vn-cards" class="cards"></div>
+    </div>
+  </div>
+
+  <script id="v0x-timeline-data" type="application/json">{"project_name":"v0x","mode":"self_bootstrap","session_id":"s-80f227699d","total_rounds":3,"cache_hit_ratio":0.7592105263157894,"modules_count":34,"draft_diffs":[{"label":"PRD draft-1","href":"draft_diffs/dual_diff_draft_1.html","badge":"80/100","badge_cls":"warn","summary":"Initial decomposition vs baseline | Vertical diffs: 7 | 1 blind spot (q1)"},{"label":"PRD draft-2","href":"draft_diffs/dual_diff_draft_2.html","badge":"100/100","badge_cls":"ok","summary":"Distilled after q1 answer | Vertical diffs vs baseline: 7 | Horizontal diffs: 0"}],"v0_mindmap":"v0_prd_mindmap.html","code_rounds":[{"label":"Code Round 1 (v1)","href":"code_rounds/dual_diff_round_1.html","badge":"FAST-FAIL T1","badge_cls":"err","summary":"T1 fast-fail triggered PATCHING with 330-entity 4D freeze closure."},{"label":"Code Round 2 (v2)","href":"code_rounds/dual_diff_round_2.html","badge":"CACHE 77.3%","badge_cls":"warn","summary":"T1-T4 passed with 197/255 cache hits; T5 surfaced test harness fix."},{"label":"Code Round 3 (v3)","href":"code_rounds/dual_diff_round_3.html","badge":"CACHE 100%","badge_cls":"ok","summary":"Hook 3 protected 524 frozen entities; 100% T1-T4 cache hit + T5 E2E passed."},{"label":"Final v3 Converged","href":"code_rounds/dual_diff_vn_final.html","badge":"CONVERGED 7/7","badge_cls":"ok","summary":"Zero vertical diffs vs v0; 100% T1-T5, semantic/signature, AST integrity \u0026 privacy verified."}],"vn_mindmap":"mindmap.html"}</script>
+  <script>
+    (function () {
+      const data = JSON.parse(document.getElementById("v0x-timeline-data").textContent || "{}");
+      document.getElementById("hero-title").textContent =
+        "V0x Full-Lifecycle Visual Audit · " + String(data.project_name || "");
+      document.getElementById("hero-meta").textContent =
+        "Mode: " + String(data.mode || "") +
+        " | Session: " + String(data.session_id || "") +
+        " | Final Round: v" + String(data.total_rounds || 0);
+
+      const statsRow = document.getElementById("stats-row");
+      function addStat(k, v) {
+        const d = document.createElement("div");
+        d.className = "stat";
+        const dk = document.createElement("div");
+        dk.className = "stat-k";
+        dk.textContent = k;
+        const dv = document.createElement("div");
+        dv.className = "stat-v";
+        dv.textContent = String(v);
+        d.appendChild(dk);
+        d.appendChild(dv);
+        statsRow.appendChild(d);
+      }
+      addStat("Draft Diffs", (data.draft_diffs || []).length);
+      addStat("Code Rounds", (data.code_rounds || []).length);
+      if (data.cache_hit_ratio !== undefined) {
+        addStat("Post-R1 Cache Hit", (Number(data.cache_hit_ratio) * 100).toFixed(1) + "%");
+      }
+      if (data.modules_count !== undefined) {
+        addStat("Verified Modules", data.modules_count);
+      }
+
+      function addCard(containerId, title, badgeText, badgeCls, subtitle, href) {
+        const root = document.getElementById(containerId);
+        const a = document.createElement("a");
+        a.className = "item-card";
+        a.href = href;
+        const head = document.createElement("div");
+        head.className = "item-head";
+        const sp = document.createElement("span");
+        sp.textContent = title;
+        const b = document.createElement("span");
+        b.className = "badge" + (badgeCls ? " " + badgeCls : "");
+        b.textContent = badgeText;
+        head.appendChild(sp);
+        head.appendChild(b);
+        const sub = document.createElement("div");
+        sub.className = "item-sub";
+        sub.textContent = subtitle;
+        a.appendChild(head);
+        a.appendChild(sub);
+        root.appendChild(a);
+      }
+
+      for (const d of (data.draft_diffs || [])) {
+        addCard("draft-cards", d.label, d.badge || "DRAFT", d.badge_cls || "", d.summary || "", d.href);
+      }
+      if (data.v0_mindmap) {
+        addCard(
+          "v0-cards",
+          "PRD v0 Locked Architecture Blueprint",
+          "100% LOCKED",
+          "ok",
+          "Interactive SVG mindmap rooted at PRD v0 showing boundaries, flows, submodules, modules, and entity contracts.",
+          data.v0_mindmap
+        );
+      }
+      for (const r of (data.code_rounds || [])) {
+        addCard("round-cards", r.label, r.badge || "ROUND", r.badge_cls || "", r.summary || "", r.href);
+      }
+      if (data.vn_mindmap) {
+        addCard(
+          "vn-cards",
+          "Final Converged vn Interactive Mindmap",
+          "CONVERGED",
+          "ok",
+          "Full AST-verified SVG mindmap (PRD v0 -> submodules -> modules -> types -> functions & globals) with source viewer.",
+          data.vn_mindmap
+        );
+      }
+    })();
+  </script>
+</body>
+</html>

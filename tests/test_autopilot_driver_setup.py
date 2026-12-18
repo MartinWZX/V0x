@@ -59,7 +59,11 @@ def test_bare_goal_cli_non_git_empty_dir_and_minimalist_help(tmp_path: Path) -> 
     assert (empty_dir / "calc.py").is_file()
     assert (empty_dir / "README.md").is_file()
     assert (empty_dir / "API_DOCS.md").is_file()
+    assert (empty_dir / "docs" / "v0x_audit" / "index.html").is_file()
+    assert (empty_dir / "docs" / "v0x_audit" / "v0_prd_mindmap.html").is_file()
     assert (empty_dir / "docs" / "v0x_audit" / "mindmap.html").is_file()
+    assert (empty_dir / "docs" / "v0x_audit" / "draft_diffs" / "dual_diff_draft_1.html").is_file()
+    assert (empty_dir / "docs" / "v0x_audit" / "code_rounds" / "dual_diff_vn_final.html").is_file()
 
 
 def test_brownfield_auto_detection_and_convergence(tmp_path: Path) -> None:

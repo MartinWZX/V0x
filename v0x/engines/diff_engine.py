@@ -293,6 +293,182 @@ def compute_structural_diffs(
     return diffs
 
 
+def compute_prd_to_prd_diffs(
+    base_prd: PRDSpec | None,
+    current_prd: PRDSpec,
+) -> list[DiffItem]:
+    """Deterministically compute structured PRD-to-PRD diffs for upper-half iterative refinement."""
+    diffs: list[DiffItem] = []
+    seq = 0
+
+    def _next_id() -> str:
+        nonlocal seq
+        seq += 1
+        return f"prd-diff-{seq}"
+
+    def _flatten_entities(prd: PRDSpec | None) -> dict[str, tuple[str, str]]:
+        out: dict[str, tuple[str, str]] = {}
+        if prd is None:
+            return out
+        for mod in prd.modules:
+            out[mod.entity_id] = ("module", mod.responsibility)
+            for tc in mod.types:
+                out[tc.entity_id] = ("type_container", tc.responsibility)
+                for m in tc.methods:
+                    out[m.entity_id] = ("method", f"{m.signature} | {m.responsibility}")
+            for fn in mod.functions:
+                out[fn.entity_id] = ("function", f"{fn.signature} | {fn.responsibility}")
+        return out
+
+    base_map = _flatten_entities(base_prd)
+    cur_map = _flatten_entities(current_prd)
+    base_tag = base_prd.version_tag if base_prd is not None else "raw_prompt"
+
+    # 1. Business goal change
+    if base_prd is not None and base_prd.business_goal.strip() != current_prd.business_goal.strip():
+        diffs.append(
+            DiffItem(
+                diff_id=_next_id(),
+                entity_id=f"project::{current_prd.project_name}",
+                aspect="semantics",
+                verdict=SemanticVerdict.CONFLICT,
+                expected_spec=base_prd.business_goal,
+                actual_spec=current_prd.business_goal,
+                rationale=f"Business goal refined from {base_tag} to {current_prd.version_tag}.",
+            )
+        )
+
+    # 2. Added / updated entities in current_prd
+    for eid in sorted(cur_map.keys()):
+        cur_kind, cur_desc = cur_map[eid]
+        if eid not in base_map:
+            diffs.append(
+                DiffItem(
+                    diff_id=_next_id(),
+                    entity_id=eid,
+                    aspect="structure",
+                    verdict=SemanticVerdict.REDUNDANT if base_prd is not None else SemanticVerdict.EQUIVALENT,
+                    expected_spec=f"ABSENT in {base_tag}",
+                    actual_spec=f"{cur_kind}: {cur_desc}",
+                    rationale=f"Added {cur_kind} {eid} in {current_prd.version_tag}.",
+                )
+            )
+        elif base_map[eid][1] != cur_desc:
+            diffs.append(
+                DiffItem(
+                    diff_id=_next_id(),
+                    entity_id=eid,
+                    aspect="signature" if cur_kind in ("function", "method") else "semantics",
+                    verdict=SemanticVerdict.CONFLICT,
+                    expected_spec=base_map[eid][1],
+                    actual_spec=cur_desc,
+                    rationale=f"Updated {cur_kind} specification for {eid} in {current_prd.version_tag}.",
+                )
+            )
+
+    # 3. Removed entities present in base_prd but absent in current_prd
+    for eid in sorted(set(base_map.keys()) - set(cur_map.keys())):
+        b_kind, b_desc = base_map[eid]
+        diffs.append(
+            DiffItem(
+                diff_id=_next_id(),
+                entity_id=eid,
+                aspect="structure",
+                verdict=SemanticVerdict.MISSING,
+                expected_spec=f"{b_kind}: {b_desc}",
+                actual_spec=f"REMOVED in {current_prd.version_tag}",
+                rationale=f"Removed {b_kind} {eid} compared to {base_tag}.",
+            )
+        )
+
+    # 4. Positive & negative boundaries diff
+    base_pos = set(base_prd.boundaries.positive_boundaries) if base_prd is not None else set()
+    cur_pos = set(current_prd.boundaries.positive_boundaries)
+    for item in sorted(cur_pos - base_pos):
+        diffs.append(
+            DiffItem(
+                diff_id=_next_id(),
+                entity_id="project::positive_boundary",
+                aspect="positive_boundary",
+                verdict=SemanticVerdict.EQUIVALENT,
+                expected_spec=f"ABSENT in {base_tag}",
+                actual_spec=item,
+                rationale=f"Added positive boundary in {current_prd.version_tag}.",
+            )
+        )
+    for item in sorted(base_pos - cur_pos):
+        diffs.append(
+            DiffItem(
+                diff_id=_next_id(),
+                entity_id="project::positive_boundary",
+                aspect="positive_boundary",
+                verdict=SemanticVerdict.MISSING,
+                expected_spec=item,
+                actual_spec=f"REMOVED in {current_prd.version_tag}",
+                rationale=f"Removed positive boundary compared to {base_tag}.",
+            )
+        )
+
+    base_neg = set(base_prd.boundaries.negative_boundaries) if base_prd is not None else set()
+    cur_neg = set(current_prd.boundaries.negative_boundaries)
+    for item in sorted(cur_neg - base_neg):
+        diffs.append(
+            DiffItem(
+                diff_id=_next_id(),
+                entity_id="project::negative_boundary",
+                aspect="negative_boundary",
+                verdict=SemanticVerdict.EQUIVALENT,
+                expected_spec=f"ABSENT in {base_tag}",
+                actual_spec=item,
+                rationale=f"Added negative boundary in {current_prd.version_tag}.",
+            )
+        )
+    for item in sorted(base_neg - cur_neg):
+        diffs.append(
+            DiffItem(
+                diff_id=_next_id(),
+                entity_id="project::negative_boundary",
+                aspect="negative_boundary",
+                verdict=SemanticVerdict.MISSING,
+                expected_spec=item,
+                actual_spec=f"REMOVED in {current_prd.version_tag}",
+                rationale=f"Removed negative boundary compared to {base_tag}.",
+            )
+        )
+
+    # 5. Cross-module flows diff
+    base_flows = {f.flow_id: f for f in base_prd.cross_module_flows} if base_prd is not None else {}
+    cur_flows = {f.flow_id: f for f in current_prd.cross_module_flows}
+    for fid in sorted(set(cur_flows.keys()) - set(base_flows.keys())):
+        fl = cur_flows[fid]
+        diffs.append(
+            DiffItem(
+                diff_id=_next_id(),
+                entity_id=f"flow::{fid}",
+                aspect="dependency",
+                verdict=SemanticVerdict.EQUIVALENT,
+                expected_spec=f"ABSENT in {base_tag}",
+                actual_spec=" -> ".join(fl.ordered_modules),
+                rationale=f"Added cross-module flow {fid} in {current_prd.version_tag}.",
+            )
+        )
+    for fid in sorted(set(base_flows.keys()) - set(cur_flows.keys())):
+        fl = base_flows[fid]
+        diffs.append(
+            DiffItem(
+                diff_id=_next_id(),
+                entity_id=f"flow::{fid}",
+                aspect="dependency",
+                verdict=SemanticVerdict.MISSING,
+                expected_spec=" -> ".join(fl.ordered_modules),
+                actual_spec=f"REMOVED in {current_prd.version_tag}",
+                rationale=f"Removed cross-module flow {fid} compared to {base_tag}.",
+            )
+        )
+
+    return diffs
+
+
 def build_compressed_vn_summary(vn_prd: PRDSpec, *, max_chars: int = _MAX_COMPRESSED_VN_CHARS) -> str:
     """Build a compact <= 24,000 char architectural summary of vn for Agent 5 boundary checking."""
     lines: list[str] = [

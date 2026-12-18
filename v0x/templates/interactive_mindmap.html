@@ -8,12 +8,18 @@
     :root {
       --bg: #0b1120;
       --panel: #111827;
+      --panel-alt: #0f172a;
       --border: #1f2937;
       --text: #e5e7eb;
       --muted: #9ca3af;
       --accent: #38bdf8;
       --hl: rgba(56, 189, 248, 0.22);
-      --edge: #a78bfa;
+      --k-project: #0284c7;
+      --k-submodule: #4f46e5;
+      --k-module: #059669;
+      --k-type: #7c3aed;
+      --k-func: #0369a1;
+      --k-var: #b45309;
     }
     * { box-sizing: border-box; }
     body {
@@ -24,81 +30,185 @@
       display: flex;
       flex-direction: column;
       height: 100vh;
+      overflow: hidden;
     }
     header {
-      padding: 12px 18px;
+      padding: 10px 16px;
       background: var(--panel);
       border-bottom: 1px solid var(--border);
       display: flex;
       flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
-      gap: 12px;
+      gap: 10px;
     }
-    header h1 { margin: 0; font-size: 17px; }
-    .controls { display: flex; align-items: center; gap: 10px; }
+    .brand { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    header h1 { margin: 0; font-size: 16px; font-weight: 700; }
+    .nav-bar {
+      padding: 6px 16px;
+      background: #0d1526;
+      border-bottom: 1px solid var(--border);
+      display: none;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+    }
+    .nav-bar.visible { display: flex; }
+    .nav-link {
+      color: #bae6fd;
+      text-decoration: none;
+      padding: 3px 9px;
+      border-radius: 6px;
+      background: #172554;
+      border: 1px solid #1e40af;
+    }
+    .nav-link:hover { background: #1e3a8a; }
+    .nav-link.current { background: #0284c7; color: #fff; border-color: #38bdf8; }
+    .nav-sep { color: #475569; }
+    .controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
     input[type="search"] {
       background: #030712;
       color: var(--text);
       border: 1px solid var(--border);
       border-radius: 6px;
-      padding: 6px 10px;
-      font-size: 13px;
-      min-width: 240px;
-    }
-    .pill {
+      padding: 5px 10px;
       font-size: 12px;
-      padding: 3px 9px;
+      min-width: 210px;
+    }
+    .btn {
+      background: #1f2937;
+      color: var(--text);
+      border: 1px solid #374151;
+      border-radius: 6px;
+      padding: 5px 10px;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .btn:hover { background: #374151; }
+    .btn.active { background: #0284c7; border-color: #38bdf8; color: #fff; }
+    .pill {
+      font-size: 11px;
+      padding: 2px 8px;
       border-radius: 999px;
       background: #1e3a8a;
       color: #dbeafe;
+      font-weight: 600;
     }
     .pill.warn { background: #78350f; color: #fef3c7; }
+    .pill.version { background: #065f46; color: #d1fae5; }
     main {
       flex: 1;
       display: grid;
-      grid-template-columns: 380px 1fr;
+      grid-template-columns: 300px 1fr 420px;
       min-height: 0;
+    }
+    main.tree-only {
+      grid-template-columns: 380px 0px 1fr;
+    }
+    main.canvas-wide {
+      grid-template-columns: 0px 1fr 400px;
     }
     .tree-pane {
       border-right: 1px solid var(--border);
       overflow: auto;
-      padding: 12px;
+      padding: 10px;
       background: var(--panel);
     }
+    main.canvas-wide .tree-pane { display: none; }
+    .canvas-pane {
+      position: relative;
+      overflow: hidden;
+      background: radial-gradient(circle at 20% 20%, #0f1c34 0%, #070c18 100%);
+      border-right: 1px solid var(--border);
+      cursor: grab;
+    }
+    .canvas-pane:active { cursor: grabbing; }
+    main.tree-only .canvas-pane { display: none; }
+    .canvas-toolbar {
+      position: absolute;
+      top: 10px;
+      left: 10px;
+      z-index: 5;
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+      background: rgba(17, 24, 39, 0.9);
+      padding: 6px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+    }
+    .legend {
+      position: absolute;
+      bottom: 10px;
+      left: 10px;
+      z-index: 5;
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      background: rgba(17, 24, 39, 0.9);
+      padding: 5px 9px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .legend-item { display: flex; align-items: center; gap: 4px; }
+    .dot { width: 9px; height: 9px; border-radius: 3px; display: inline-block; }
+    svg#mindmap-svg { width: 100%; height: 100%; display: block; }
+    .svg-edge { fill: none; stroke: #334155; stroke-width: 1.5; }
+    .svg-node { cursor: pointer; }
+    .svg-node rect { rx: 7; ry: 7; stroke-width: 1.5; }
+    .svg-node.selected rect { stroke: #f8fafc !important; stroke-width: 2.5; }
+    .svg-node text {
+      fill: #f8fafc;
+      font-size: 12px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      pointer-events: none;
+    }
+    .svg-badge {
+      cursor: pointer;
+    }
+    .svg-badge circle { fill: #1e293b; stroke: #64748b; stroke-width: 1.2; }
+    .svg-badge text { fill: #e2e8f0; font-size: 10px; text-anchor: middle; dominant-baseline: central; pointer-events: none; }
     .detail-pane {
       display: flex;
       flex-direction: column;
       min-height: 0;
       overflow: hidden;
+      background: var(--panel-alt);
     }
     .meta-box {
-      padding: 14px 18px;
+      padding: 12px 14px;
       border-bottom: 1px solid var(--border);
       background: #0f172a;
+      max-height: 44%;
+      overflow: auto;
     }
     .meta-title {
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      font-size: 14px;
+      font-size: 13px;
       font-weight: 700;
       color: var(--accent);
+      word-break: break-all;
     }
     .meta-summary {
       margin-top: 6px;
-      font-size: 13px;
+      font-size: 12px;
       color: var(--text);
       white-space: pre-wrap;
+      line-height: 1.45;
     }
     .edges-row {
       margin-top: 8px;
       display: flex;
       flex-wrap: wrap;
-      gap: 6px;
+      gap: 5px;
     }
     .edge-chip {
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
       font-size: 11px;
-      padding: 2px 7px;
+      padding: 2px 6px;
       border-radius: 5px;
       background: #2e1065;
       color: #ddd6fe;
@@ -108,70 +218,87 @@
     .source-box {
       flex: 1;
       overflow: auto;
-      padding: 12px 16px;
+      padding: 10px 12px;
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
       font-size: 12px;
       line-height: 1.5;
       background: #030712;
     }
-    .src-line {
-      display: flex;
-      white-space: pre;
-    }
-    .src-line.hl {
-      background: var(--hl);
-    }
+    .src-line { display: flex; white-space: pre; }
+    .src-line.hl { background: var(--hl); }
     .ln {
-      width: 52px;
+      width: 46px;
       flex-shrink: 0;
       color: var(--muted);
       text-align: right;
-      padding-right: 12px;
+      padding-right: 10px;
       user-select: none;
     }
     .node-row {
       display: flex;
       align-items: center;
-      gap: 6px;
-      padding: 4px 6px;
-      border-radius: 6px;
+      gap: 5px;
+      padding: 3px 5px;
+      border-radius: 5px;
       cursor: pointer;
-      font-size: 13px;
+      font-size: 12px;
     }
     .node-row:hover { background: #1f2937; }
     .node-row.active { background: #1d4ed8; color: #fff; }
     .node-kind {
-      font-size: 10px;
+      font-size: 9px;
       text-transform: uppercase;
-      padding: 1px 5px;
+      padding: 1px 4px;
       border-radius: 4px;
-      background: #374151;
-      color: #d1d5db;
+      color: #fff;
+      flex-shrink: 0;
     }
-    .toggle {
-      width: 16px;
-      text-align: center;
-      color: var(--muted);
-      user-select: none;
-    }
-    .children {
-      margin-left: 16px;
-      border-left: 1px dashed #374151;
-      padding-left: 6px;
-    }
+    .k-project { background: var(--k-project); }
+    .k-submodule { background: var(--k-submodule); }
+    .k-module { background: var(--k-module); }
+    .k-type_container { background: var(--k-type); }
+    .k-function { background: var(--k-func); }
+    .k-variable { background: var(--k-var); }
+    .toggle { width: 14px; text-align: center; color: var(--muted); user-select: none; }
+    .children { margin-left: 14px; border-left: 1px dashed #374151; padding-left: 5px; }
   </style>
 </head>
 <body>
   <header>
-    <h1 id="project-heading">V0x Mindmap</h1>
-    <div class="controls">
-      <span id="degraded-pill" class="pill warn" style="display:none;">2MB Windowed Source Mode</span>
+    <div class="brand">
+      <h1 id="project-heading">V0x Mindmap</h1>
+      <span id="version-pill" class="pill version"></span>
       <span id="node-count-pill" class="pill">0 nodes</span>
-      <input id="search-input" type="search" placeholder="Filter entities or files...">
+      <span id="degraded-pill" class="pill warn" style="display:none;">2MB Windowed Source Mode</span>
+    </div>
+    <div class="controls">
+      <button id="btn-mode-hybrid" type="button" class="btn active">Mindmap + Tree</button>
+      <button id="btn-mode-canvas" type="button" class="btn">Wide Canvas</button>
+      <button id="btn-mode-tree" type="button" class="btn">Outline + Source</button>
+      <input id="search-input" type="search" placeholder="Filter modules, functions, globals...">
     </div>
   </header>
-  <main>
+  <nav id="lifecycle-nav" class="nav-bar"></nav>
+  <main id="main-grid">
     <section id="tree-pane" class="tree-pane"></section>
+    <section id="canvas-pane" class="canvas-pane">
+      <div class="canvas-toolbar">
+        <button id="btn-zoom-in" type="button" class="btn">+</button>
+        <button id="btn-zoom-out" type="button" class="btn">-</button>
+        <button id="btn-fit" type="button" class="btn">Fit</button>
+        <button id="btn-expand-mod" type="button" class="btn">To Modules</button>
+        <button id="btn-expand-all" type="button" class="btn">Expand All</button>
+      </div>
+      <svg id="mindmap-svg"></svg>
+      <div class="legend">
+        <span class="legend-item"><span class="dot" style="background:var(--k-project)"></span>PRD v0 Root</span>
+        <span class="legend-item"><span class="dot" style="background:var(--k-submodule)"></span>Submodule</span>
+        <span class="legend-item"><span class="dot" style="background:var(--k-module)"></span>Module</span>
+        <span class="legend-item"><span class="dot" style="background:var(--k-type)"></span>Type/Class</span>
+        <span class="legend-item"><span class="dot" style="background:var(--k-func)"></span>Function/Method</span>
+        <span class="legend-item"><span class="dot" style="background:var(--k-var)"></span>Global/Const</span>
+      </div>
+    </section>
     <section class="detail-pane">
       <div class="meta-box">
         <div id="meta-title" class="meta-title">Select a node to inspect</div>
@@ -189,35 +316,140 @@
       const nodes = data.nodes || [];
       const sourceFiles = data.source_files || {};
       const entityWindows = data.entity_source_windows || {};
+      const auditLinks = data.audit_links || {};
       const nodeById = new Map();
       const childrenByParent = new Map();
 
+      const kindCounts = { submodule: 0, module: 0, type_container: 0, function: 0, variable: 0 };
       for (const n of nodes) {
         nodeById.set(n.entity_id, n);
+        if (kindCounts[n.node_kind] !== undefined) kindCounts[n.node_kind]++;
         const pid = n.parent_entity_id || "__ROOT__";
         if (!childrenByParent.has(pid)) childrenByParent.set(pid, []);
         childrenByParent.get(pid).push(n);
       }
 
       document.getElementById("project-heading").textContent = "V0x Mindmap · " + String(data.project_name || "");
-      document.getElementById("node-count-pill").textContent = String(nodes.length) + " nodes";
+      document.getElementById("version-pill").textContent = String(data.version_label || "PRD v0 -> vn");
+      document.getElementById("node-count-pill").textContent =
+        String(nodes.length) + " nodes (" +
+        kindCounts.module + " mods, " +
+        kindCounts.type_container + " types, " +
+        kindCounts.function + " funcs, " +
+        kindCounts.variable + " globals)";
       if (data.source_degraded) {
         document.getElementById("degraded-pill").style.display = "inline-block";
       }
 
+      // Render top lifecycle navigation bar if audit_links exist
+      const navEl = document.getElementById("lifecycle-nav");
+      const hasLinks = auditLinks && (auditLinks.timeline || auditLinks.v0_mindmap || auditLinks.vn_mindmap);
+      if (hasLinks) {
+        navEl.classList.add("visible");
+        function addNavLink(label, href, isCurrent) {
+          if (!href) return;
+          const a = document.createElement("a");
+          a.className = "nav-link" + (isCurrent ? " current" : "");
+          a.href = href;
+          a.textContent = label;
+          navEl.appendChild(a);
+        }
+        function addSep() {
+          const sp = document.createElement("span");
+          sp.className = "nav-sep";
+          sp.textContent = "|";
+          navEl.appendChild(sp);
+        }
+        addNavLink("Lifecycle Overview", auditLinks.timeline, false);
+        addNavLink("PRD v0 Blueprint", auditLinks.v0_mindmap, auditLinks.current_page === "v0_mindmap");
+        addNavLink("Final vn Mindmap", auditLinks.vn_mindmap, auditLinks.current_page === "vn_mindmap");
+        if (Array.isArray(auditLinks.draft_diffs) && auditLinks.draft_diffs.length > 0) {
+          addSep();
+          for (const d of auditLinks.draft_diffs) addNavLink(d.label, d.href, false);
+        }
+        if (Array.isArray(auditLinks.code_rounds) && auditLinks.code_rounds.length > 0) {
+          addSep();
+          for (const r of auditLinks.code_rounds) addNavLink(r.label, r.href, false);
+        }
+      }
+
+      const mainGrid = document.getElementById("main-grid");
       const treePane = document.getElementById("tree-pane");
+      const canvasPane = document.getElementById("canvas-pane");
+      const svgEl = document.getElementById("mindmap-svg");
       const metaTitle = document.getElementById("meta-title");
       const metaSummary = document.getElementById("meta-summary");
       const edgesRow = document.getElementById("edges-row");
       const sourceBox = document.getElementById("source-box");
+
+      let selectedId = nodes.length > 0 ? nodes[0].entity_id : null;
       let activeRow = null;
+      const collapsed = new Set();
+
+      // Default collapse: expand PRD root -> submodules -> modules; collapse module internals if large repo
+      function applyDefaultCollapse() {
+        collapsed.clear();
+        const shouldCollapseModules = nodes.length > 60;
+        for (const n of nodes) {
+          if (shouldCollapseModules && (n.node_kind === "module" || n.node_kind === "type_container")) {
+            if ((childrenByParent.get(n.entity_id) || []).length > 0) {
+              collapsed.add(n.entity_id);
+            }
+          }
+        }
+      }
+      applyDefaultCollapse();
+
+      const COLOR_MAP = {
+        project: { fill: "#0c4a6e", stroke: "#38bdf8" },
+        submodule: { fill: "#312e81", stroke: "#818cf8" },
+        module: { fill: "#064e3b", stroke: "#34d399" },
+        type_container: { fill: "#4c1d95", stroke: "#a78bfa" },
+        function: { fill: "#0c4a6e", stroke: "#60a5fa" },
+        variable: { fill: "#78350f", stroke: "#fbbf24" }
+      };
+
+      // Pan/Zoom state
+      let tx = 40, ty = 60, scale = 1.0;
+      let dragging = false, dragX = 0, dragY = 0;
+
+      function applyTransform(gEl) {
+        if (gEl) gEl.setAttribute("transform", "translate(" + tx + "," + ty + ") scale(" + scale + ")");
+      }
+
+      canvasPane.addEventListener("wheel", function (ev) {
+        ev.preventDefault();
+        const factor = ev.deltaY < 0 ? 1.12 : 0.89;
+        const rect = canvasPane.getBoundingClientRect();
+        const mx = ev.clientX - rect.left;
+        const my = ev.clientY - rect.top;
+        const newScale = Math.max(0.15, Math.min(2.8, scale * factor));
+        tx = mx - (mx - tx) * (newScale / scale);
+        ty = my - (my - ty) * (newScale / scale);
+        scale = newScale;
+        applyTransform(svgEl.querySelector("g.viewport"));
+      }, { passive: false });
+
+      canvasPane.addEventListener("mousedown", function (ev) {
+        if (ev.target.closest(".canvas-toolbar")) return;
+        dragging = true;
+        dragX = ev.clientX - tx;
+        dragY = ev.clientY - ty;
+      });
+      window.addEventListener("mousemove", function (ev) {
+        if (!dragging) return;
+        tx = ev.clientX - dragX;
+        ty = ev.clientY - dragY;
+        applyTransform(svgEl.querySelector("g.viewport"));
+      });
+      window.addEventListener("mouseup", function () { dragging = false; });
 
       function renderSource(node) {
         sourceBox.textContent = "";
         if (!node.file_relpath) {
           const msg = document.createElement("div");
           msg.style.color = "#9ca3af";
-          msg.textContent = "No source file associated with this node.";
+          msg.textContent = "Architectural / PRD specification node (no single source file).";
           sourceBox.appendChild(msg);
           return;
         }
@@ -232,7 +464,7 @@
         } else {
           const msg = document.createElement("div");
           msg.style.color = "#9ca3af";
-          msg.textContent = "Source preview unavailable for " + String(node.file_relpath);
+          msg.textContent = "PRD Blueprint node -> target path: " + String(node.file_relpath);
           sourceBox.appendChild(msg);
           return;
         }
@@ -260,7 +492,16 @@
         if (firstHl) firstHl.scrollIntoView({ block: "center" });
       }
 
+      function expandAncestors(entityId) {
+        let cur = nodeById.get(entityId);
+        while (cur && cur.parent_entity_id) {
+          collapsed.delete(cur.parent_entity_id);
+          cur = nodeById.get(cur.parent_entity_id);
+        }
+      }
+
       function selectNode(node, rowEl) {
+        selectedId = node.entity_id;
         if (activeRow) activeRow.classList.remove("active");
         if (rowEl) {
           rowEl.classList.add("active");
@@ -269,7 +510,7 @@
         const loc = node.file_relpath
           ? " (" + String(node.file_relpath) + (node.start_line ? ":" + String(node.start_line) + "-" + String(node.end_line) : "") + ")"
           : "";
-        metaTitle.textContent = String(node.entity_id) + loc;
+        metaTitle.textContent = "[" + String(node.node_kind || "").toUpperCase() + "] " + String(node.entity_id) + loc;
         metaSummary.textContent = String(node.responsibility_summary || "");
         edgesRow.textContent = "";
         for (const dstId of (node.downstream_entity_ids || [])) {
@@ -279,11 +520,144 @@
           chip.textContent = "-> " + String(dstId);
           chip.addEventListener("click", function () {
             const target = nodeById.get(dstId);
-            if (target) selectNode(target, null);
+            if (target) {
+              expandAncestors(dstId);
+              renderSvg(false);
+              selectNode(target, null);
+            }
           });
           edgesRow.appendChild(chip);
         }
         renderSource(node);
+        for (const g of svgEl.querySelectorAll("g.svg-node.selected")) g.classList.remove("selected");
+        const selG = svgEl.querySelector('g.svg-node[data-id="' + CSS.escape(node.entity_id) + '"]');
+        if (selG) selG.classList.add("selected");
+      }
+
+      function renderSvg(autoFit) {
+        const NS = "http://www.w3.org/2000/svg";
+        while (svgEl.firstChild) svgEl.removeChild(svgEl.firstChild);
+        const vp = document.createElementNS(NS, "g");
+        vp.setAttribute("class", "viewport");
+        svgEl.appendChild(vp);
+
+        const roots = childrenByParent.get("__ROOT__") || [];
+        if (roots.length === 0) return;
+
+        const NODE_H = 28;
+        const ROW_GAP = 10;
+        const COL_GAP = 56;
+        const layoutNodes = [];
+        const layoutEdges = [];
+        let nextY = 0;
+
+        function measureWidth(n) {
+          const text = String(n.label || n.entity_id);
+          return Math.max(96, Math.min(260, text.length * 7.6 + 26));
+        }
+
+        function layoutSubtree(node, x) {
+          const w = measureWidth(node);
+          const allKids = childrenByParent.get(node.entity_id) || [];
+          const isCollapsed = collapsed.has(node.entity_id);
+          const visKids = isCollapsed ? [] : allKids;
+
+          let myY;
+          const kidCoords = [];
+          if (visKids.length === 0) {
+            myY = nextY;
+            nextY += NODE_H + ROW_GAP;
+          } else {
+            const childX = x + w + COL_GAP;
+            for (const kid of visKids) {
+              kidCoords.push(layoutSubtree(kid, childX));
+            }
+            myY = (kidCoords[0].y + kidCoords[kidCoords.length - 1].y) / 2;
+          }
+
+          const info = { node: node, x: x, y: myY, w: w, h: NODE_H, totalKids: allKids.length, isCollapsed: isCollapsed };
+          layoutNodes.push(info);
+          for (const kc of kidCoords) {
+            layoutEdges.push({ from: info, to: kc });
+          }
+          return info;
+        }
+
+        for (const r of roots) layoutSubtree(r, 0);
+
+        // Draw Bezier edges first
+        for (const e of layoutEdges) {
+          const x1 = e.from.x + e.from.w;
+          const y1 = e.from.y + e.from.h / 2;
+          const x2 = e.to.x;
+          const y2 = e.to.y + e.to.h / 2;
+          const mx = (x1 + x2) / 2;
+          const path = document.createElementNS(NS, "path");
+          path.setAttribute("class", "svg-edge");
+          path.setAttribute("d", "M " + x1 + " " + y1 + " C " + mx + " " + y1 + ", " + mx + " " + y2 + ", " + x2 + " " + y2);
+          vp.appendChild(path);
+        }
+
+        // Draw nodes
+        for (const info of layoutNodes) {
+          const n = info.node;
+          const palette = COLOR_MAP[n.node_kind] || COLOR_MAP.function;
+          const g = document.createElementNS(NS, "g");
+          g.setAttribute("class", "svg-node" + (n.entity_id === selectedId ? " selected" : ""));
+          g.setAttribute("data-id", n.entity_id);
+          g.setAttribute("transform", "translate(" + info.x + "," + info.y + ")");
+
+          const rect = document.createElementNS(NS, "rect");
+          rect.setAttribute("width", String(info.w));
+          rect.setAttribute("height", String(info.h));
+          rect.setAttribute("fill", palette.fill);
+          rect.setAttribute("stroke", palette.stroke);
+          g.appendChild(rect);
+
+          const txt = document.createElementNS(NS, "text");
+          txt.setAttribute("x", "10");
+          txt.setAttribute("y", "18");
+          const rawLabel = String(n.label || n.entity_id);
+          txt.textContent = rawLabel.length > 30 ? rawLabel.slice(0, 29) + "…" : rawLabel;
+          g.appendChild(txt);
+
+          g.addEventListener("click", function (ev) {
+            ev.stopPropagation();
+            selectNode(n, null);
+          });
+          vp.appendChild(g);
+
+          if (info.totalKids > 0) {
+            const bg = document.createElementNS(NS, "g");
+            bg.setAttribute("class", "svg-badge");
+            bg.setAttribute("transform", "translate(" + (info.x + info.w + 11) + "," + (info.y + info.h / 2) + ")");
+            const c = document.createElementNS(NS, "circle");
+            c.setAttribute("r", "9");
+            const bt = document.createElementNS(NS, "text");
+            bt.textContent = info.isCollapsed ? "+" + String(info.totalKids) : "−";
+            bg.appendChild(c);
+            bg.appendChild(bt);
+            bg.addEventListener("click", function (ev) {
+              ev.stopPropagation();
+              if (collapsed.has(n.entity_id)) collapsed.delete(n.entity_id);
+              else collapsed.add(n.entity_id);
+              renderSvg(false);
+            });
+            vp.appendChild(bg);
+          }
+        }
+
+        if (autoFit) {
+          const rect = canvasPane.getBoundingClientRect();
+          const maxX = Math.max(1, ...layoutNodes.map(i => i.x + i.w + 30));
+          const maxY = Math.max(1, nextY);
+          const sx = (rect.width - 60) / maxX;
+          const sy = (rect.height - 90) / maxY;
+          scale = Math.max(0.25, Math.min(1.15, Math.min(sx, sy)));
+          tx = 28;
+          ty = Math.max(52, (rect.height - maxY * scale) / 2);
+        }
+        applyTransform(vp);
       }
 
       function buildTree(parentId, container, query) {
@@ -303,24 +677,36 @@
           renderedAny = true;
 
           const row = document.createElement("div");
-          row.className = "node-row";
+          row.className = "node-row" + (node.entity_id === selectedId ? " active" : "");
           const hasKids = (childrenByParent.get(node.entity_id) || []).length > 0;
+          if (!query && collapsed.has(node.entity_id)) {
+            kidsContainer.style.display = "none";
+          }
 
           const tog = document.createElement("span");
           tog.className = "toggle";
-          tog.textContent = hasKids ? "▾" : "•";
+          tog.textContent = hasKids ? (kidsContainer.style.display === "none" ? "▸" : "▾") : "•";
           if (hasKids) {
             tog.addEventListener("click", function (ev) {
               ev.stopPropagation();
               const hidden = kidsContainer.style.display === "none";
               kidsContainer.style.display = hidden ? "block" : "none";
               tog.textContent = hidden ? "▾" : "▸";
+              if (hidden) collapsed.delete(node.entity_id);
+              else collapsed.add(node.entity_id);
+              renderSvg(false);
             });
           }
 
           const kind = document.createElement("span");
-          kind.className = "node-kind";
-          kind.textContent = String(node.node_kind || "");
+          kind.className = "node-kind k-" + String(node.node_kind || "");
+          const shortKind = node.node_kind === "type_container" ? "type"
+            : node.node_kind === "submodule" ? "sub"
+            : node.node_kind === "function" ? "fn"
+            : node.node_kind === "variable" ? "var"
+            : node.node_kind === "module" ? "mod"
+            : "v0";
+          kind.textContent = shortKind;
 
           const lbl = document.createElement("span");
           lbl.textContent = String(node.label || node.entity_id);
@@ -328,7 +714,11 @@
           row.appendChild(tog);
           row.appendChild(kind);
           row.appendChild(lbl);
-          row.addEventListener("click", function () { selectNode(node, row); });
+          row.addEventListener("click", function () {
+            expandAncestors(node.entity_id);
+            renderSvg(false);
+            selectNode(node, row);
+          });
           wrap.appendChild(row);
           if (hasKids) wrap.appendChild(kidsContainer);
           container.appendChild(wrap);
@@ -336,16 +726,51 @@
         return renderedAny;
       }
 
-      function renderAll(query) {
+      function renderTree(query) {
         treePane.textContent = "";
         buildTree("__ROOT__", treePane, (query || "").trim().toLowerCase());
       }
 
-      renderAll("");
+      // Toolbar wiring
+      document.getElementById("btn-zoom-in").addEventListener("click", function () {
+        scale = Math.min(2.8, scale * 1.2);
+        applyTransform(svgEl.querySelector("g.viewport"));
+      });
+      document.getElementById("btn-zoom-out").addEventListener("click", function () {
+        scale = Math.max(0.15, scale * 0.83);
+        applyTransform(svgEl.querySelector("g.viewport"));
+      });
+      document.getElementById("btn-fit").addEventListener("click", function () { renderSvg(true); });
+      document.getElementById("btn-expand-mod").addEventListener("click", function () {
+        applyDefaultCollapse();
+        renderTree(document.getElementById("search-input").value);
+        renderSvg(true);
+      });
+      document.getElementById("btn-expand-all").addEventListener("click", function () {
+        collapsed.clear();
+        renderTree(document.getElementById("search-input").value);
+        renderSvg(true);
+      });
+
+      const modeBtns = [
+        { id: "btn-mode-hybrid", cls: "" },
+        { id: "btn-mode-canvas", cls: "canvas-wide" },
+        { id: "btn-mode-tree", cls: "tree-only" }
+      ];
+      for (const mb of modeBtns) {
+        document.getElementById(mb.id).addEventListener("click", function () {
+          mainGrid.className = mb.cls;
+          for (const o of modeBtns) document.getElementById(o.id).classList.toggle("active", o.id === mb.id);
+          if (mb.cls !== "tree-only") renderSvg(true);
+        });
+      }
+
+      renderTree("");
+      renderSvg(true);
       if (nodes.length > 0) selectNode(nodes[0], null);
 
       document.getElementById("search-input").addEventListener("input", function (ev) {
-        renderAll(ev.target.value);
+        renderTree(ev.target.value);
       });
     })();
   </script>

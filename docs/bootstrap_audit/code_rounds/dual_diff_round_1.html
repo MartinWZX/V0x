@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>V0x Dual-Diff Report</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --panel: #1e293b;
+      --border: #334155;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --err: #ef4444;
+      --accent: #38bdf8;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 20px;
+      background: var(--bg);
+      color: var(--text);
+      font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      line-height: 1.5;
+    }
+    .header {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 16px 20px;
+      margin-bottom: 18px;
+    }
+    .title-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .badge {
+      display: inline-block;
+      padding: 3px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      background: #0284c7;
+      color: #fff;
+    }
+    .badge.ok { background: #15803d; }
+    .badge.err { background: #b91c1c; }
+    .badge.warn { background: #b45309; }
+    .meta {
+      margin-top: 8px;
+      color: var(--muted);
+      font-size: 13px;
+    }
+    .banner {
+      margin-top: 10px;
+      padding: 10px 12px;
+      background: #0b1220;
+      border-left: 3px solid var(--accent);
+      border-radius: 4px;
+      font-size: 13px;
+      white-space: pre-wrap;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+      gap: 16px;
+    }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 16px;
+    }
+    .card h2 {
+      margin: 0 0 12px;
+      font-size: 16px;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 8px;
+    }
+    .diff-item {
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      margin-bottom: 10px;
+      background: #0b1220;
+    }
+    .diff-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 13px;
+    }
+    .verdict {
+      font-size: 11px;
+      padding: 2px 7px;
+      border-radius: 6px;
+      font-weight: 700;
+    }
+    .verdict.MISSING { background: #991b1b; color: #fee2e2; }
+    .verdict.CONFLICT { background: #9a3412; color: #ffedd5; }
+    .verdict.REDUNDANT { background: #854d0e; color: #fef9c3; }
+    .verdict.EQUIVALENT { background: #166534; color: #dcfce7; }
+    .diff-detail {
+      margin-top: 6px;
+      font-size: 12px;
+      color: var(--muted);
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .empty {
+      color: var(--muted);
+      font-style: italic;
+      font-size: 13px;
+    }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <div class="title-row">
+      <h1 id="report-title" style="margin:0;font-size:20px;">V0x Dual-Diff</h1>
+      <div id="status-badges"></div>
+    </div>
+    <div id="meta-line" class="meta"></div>
+    <div id="raw-banner" class="banner" style="display:none;"></div>
+  </div>
+
+  <div id="fast-fail-card" class="card" style="display:none;margin-bottom:16px;border-color:#ef4444;">
+    <h2 style="color:#fca5a5;">Fast-Fail Diagnostics</h2>
+    <div id="fast-fail-body"></div>
+  </div>
+
+  <div class="grid">
+    <div class="card">
+      <h2 id="vertical-title">Vertical Diff vs Anchor</h2>
+      <div id="vertical-list"></div>
+    </div>
+    <div class="card">
+      <h2 id="horizontal-title">Horizontal Diff vs Previous</h2>
+      <div id="horizontal-list"></div>
+    </div>
+  </div>
+
+  <script id="v0x-dual-diff-data" type="application/json">{"phase":"post_v0_convergence","round_num":1,"anchor_version_tag":"v0","raw_prompt_banner":null,"prev_version_tag":"v0","current_version_tag":"v1","pure_round_tree_hash":"bc297a56513ed823941e7e144e4a4a50afa2f8dc1712b2aeeced24fbc6a2f61f","stage_rank":1,"fast_fail_triggered":true,"failed_tier":"T1_FUNCTION","failed_entity_ids":["v0x/core/autopilot.py::run_autopilot"],"vertical_diff_vs_anchor":[],"horizontal_diff_vs_prev":[],"progress_fingerprint":"7872dd8111f63299829510fe2050988f8e31412ed1335b0c63b3b95507c4bfef","is_converged":false,"stagnation_detected":false}</script>
+  <script>
+    (function () {
+      const dataEl = document.getElementById("v0x-dual-diff-data");
+      const data = JSON.parse(dataEl.textContent || "{}");
+
+      const titleEl = document.getElementById("report-title");
+      titleEl.textContent = "V0x Dual-Diff · Round " + String(data.round_num ?? 0) + " (" + String(data.phase || "") + ")";
+
+      const badgesEl = document.getElementById("status-badges");
+      function addBadge(label, cls) {
+        const sp = document.createElement("span");
+        sp.className = "badge" + (cls ? " " + cls : "");
+        sp.textContent = label;
+        sp.style.marginLeft = "6px";
+        badgesEl.appendChild(sp);
+      }
+      addBadge("stage_rank=" + String(data.stage_rank ?? 0) + "/7", "");
+      if (data.is_converged) addBadge("CONVERGED", "ok");
+      if (data.fast_fail_triggered) addBadge("FAST-FAIL", "err");
+      if (data.stagnation_detected) addBadge("STAGNATION", "warn");
+
+      const metaEl = document.getElementById("meta-line");
+      metaEl.textContent =
+        "Anchor: " + String(data.anchor_version_tag || "") +
+        " | Prev: " + String(data.prev_version_tag || "") +
+        " | Current: " + String(data.current_version_tag || "") +
+        " | Fingerprint: " + String(data.progress_fingerprint || "").slice(0, 12);
+
+      if (data.raw_prompt_banner) {
+        const bannerEl = document.getElementById("raw-banner");
+        bannerEl.style.display = "block";
+        bannerEl.textContent = String(data.raw_prompt_banner);
+      }
+
+      if (data.fast_fail_triggered || (data.failed_entity_ids && data.failed_entity_ids.length > 0)) {
+        const ffCard = document.getElementById("fast-fail-card");
+        const ffBody = document.getElementById("fast-fail-body");
+        ffCard.style.display = "block";
+        const p = document.createElement("div");
+        p.className = "diff-detail";
+        p.textContent =
+          "Failed Tier: " + String(data.failed_tier || "PRECHECK") +
+          "\nFailed Entities: " + (data.failed_entity_ids || []).join(", ");
+        ffBody.appendChild(p);
+      }
+
+      document.getElementById("vertical-title").textContent =
+        "Vertical Diff (" + String(data.current_version_tag || "") + " vs " + String(data.anchor_version_tag || "") + ")";
+      document.getElementById("horizontal-title").textContent =
+        "Horizontal Diff (" + String(data.current_version_tag || "") + " vs " + String(data.prev_version_tag || "") + ")";
+
+      function renderDiffList(containerId, items) {
+        const root = document.getElementById(containerId);
+        if (!items || items.length === 0) {
+          const em = document.createElement("div");
+          em.className = "empty";
+          em.textContent = "Zero differences.";
+          root.appendChild(em);
+          return;
+        }
+        for (const item of items) {
+          const box = document.createElement("div");
+          box.className = "diff-item";
+
+          const head = document.createElement("div");
+          head.className = "diff-head";
+
+          const ent = document.createElement("span");
+          ent.textContent = String(item.entity_id || "") + " [" + String(item.aspect || "") + "]";
+
+          const v = document.createElement("span");
+          v.className = "verdict " + String(item.verdict || "");
+          v.textContent = String(item.verdict || "");
+
+          head.appendChild(ent);
+          head.appendChild(v);
+          box.appendChild(head);
+
+          const detail = document.createElement("div");
+          detail.className = "diff-detail";
+          detail.textContent =
+            "Expected: " + String(item.expected_spec || "") +
+            "\nActual: " + String(item.actual_spec || "") +
+            "\nRationale: " + String(item.rationale || "");
+          box.appendChild(detail);
+          root.appendChild(box);
+        }
+      }
+
+      renderDiffList("vertical-list", data.vertical_diff_vs_anchor || []);
+      renderDiffList("horizontal-list", data.horizontal_diff_vs_prev || []);
+    })();
+  </script>
+</body>
+</html>

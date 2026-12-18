@@ -69,6 +69,7 @@ from v0x.engines.diff_engine import (
     build_patch_work_order,
     compute_evolution_work_order,
     compute_full_repo_freeze_closure,
+    compute_prd_to_prd_diffs,
     compute_structural_diffs,
 )
 from v0x.engines.test_runner import (
@@ -76,7 +77,12 @@ from v0x.engines.test_runner import (
     run_sandbox_command as execute_sandbox_command,
     verify_tier_test_report,
 )
-from v0x.engines.visualizer import render_dual_diff_html, render_interactive_mindmap_html
+from v0x.engines.visualizer import (
+    render_dual_diff_html,
+    render_evolution_timeline_html,
+    render_interactive_mindmap_html,
+    render_prd_v0_mindmap_html,
+)
 from v0x.infra.ast_indexer import (
     ASTIndex,
     compute_contract_hash,
@@ -692,22 +698,47 @@ class V0xStateMachine:
         payload["target_languages"] = list(proposed.target_languages)
 
         draft_round = int(payload.get("draft_round", 1))
-        prev_tag = "baseline" if payload.get("baseline_prd") else "raw_prompt"
+        anchor_prd_dict = payload.get("baseline_prd")
+        anchor_prd = PRDSpec.model_validate(anchor_prd_dict) if anchor_prd_dict else None
+        prev_prd_dict = payload.get("prev_proposed_prd") or anchor_prd_dict
+        prev_prd = PRDSpec.model_validate(prev_prd_dict) if prev_prd_dict else None
+        anchor_tag = "baseline" if anchor_prd is not None else "raw_prompt"
+        prev_tag = prev_prd.version_tag if prev_prd is not None else "raw_prompt"
+
+        vert_prd_diffs = compute_prd_to_prd_diffs(anchor_prd, proposed)
+        horiz_prd_diffs = compute_prd_to_prd_diffs(prev_prd, proposed)
+        payload["prev_proposed_prd"] = proposed.model_dump(mode="json")
+
         dd = DualDiffReport(
             phase="pre_v0_refinement",
             round_num=draft_round,
-            anchor_version_tag="raw_prompt",
+            anchor_version_tag=anchor_tag,
             raw_prompt_banner=payload["raw_goal"],
             prev_version_tag=prev_tag,
             current_version_tag=proposed.version_tag,
             stage_rank=STAGE_PRECHECK,
+            vertical_diff_vs_anchor=vert_prd_diffs,
+            horizontal_diff_vs_prev=horiz_prd_diffs,
             progress_fingerprint=canonical_prd_sha256(proposed),
             is_converged=False,
         )
         vis_rel = f".v0x/sessions/{sid}/dual_diff_draft_{draft_round}.html"
         render_dual_diff_html(dd, self.project_root / vis_rel, repo_root=self.project_root)
         payload["latest_visual_report_relpath"] = vis_rel
-        payload["audit_history"].append(vis_rel)
+        if vis_rel not in payload["audit_history"]:
+            payload["audit_history"].append(vis_rel)
+        draft_meta = payload.setdefault("draft_diff_meta", [])
+        draft_meta.append(
+            {
+                "draft_round": draft_round,
+                "version_tag": proposed.version_tag,
+                "readiness_score": score,
+                "blind_spots_count": len(blind_spots),
+                "vertical_diff_count": len(vert_prd_diffs),
+                "horizontal_diff_count": len(horiz_prd_diffs),
+                "session_relpath": vis_rel,
+            }
+        )
 
         # Expose readiness_score and structured blind_spots in human_decision_prompt (Invariant #29 & #31)
         bs_lines = [
@@ -836,6 +867,18 @@ class V0xStateMachine:
         )
         payload["v0_prd"] = v0_prd.model_dump(mode="json")
         payload["current_clean_prd"] = v0_prd.model_dump(mode="json")
+
+        # Immediately render locked 100% PRD v0 Blueprint Mindmap into session artifacts
+        v0_vis_rel = f".v0x/sessions/{sid}/v0_prd_mindmap.html"
+        render_prd_v0_mindmap_html(
+            v0_prd.project_name,
+            v0_prd,
+            self.project_root / v0_vis_rel,
+            repo_root=self.project_root,
+        )
+        payload["v0_mindmap_relpath"] = v0_vis_rel
+        if v0_vis_rel not in payload["audit_history"]:
+            payload["audit_history"].append(v0_vis_rel)
 
         # Create isolated dev worktree
         dev_wt = create_worktree(self.project_root, sid, "dev", base_target_sha)
@@ -1527,6 +1570,11 @@ class V0xStateMachine:
             is_converged=True,
         )
         self.ledger.upsert_round_history(sid, dd_final, conn=tx)
+        vn_vis_rel = f".v0x/sessions/{sid}/dual_diff_vn_final.html"
+        render_dual_diff_html(dd_final, self.project_root / vn_vis_rel, repo_root=self.project_root)
+        payload["vn_final_diff_relpath"] = vn_vis_rel
+        if vn_vis_rel not in payload["audit_history"]:
+            payload["audit_history"].append(vn_vis_rel)
 
         # Anchor immutable pure/round-final
         pure_final_rel = f".v0x/sessions/{sid}/pure/round-final"
@@ -1609,12 +1657,94 @@ class V0xStateMachine:
                 hook_results=[h4],
             )
 
-        # Deterministically generate interactive mindmap + audit report inside release-final worktree
-        final_ast = index_repository_ast(rel_wt, registry=self.registry)
+        # Deterministically publish COMPLETE visual audit suite inside release-final worktree:
+        # 1) draft_diffs/dual_diff_draft_*.html (Upper-Half PRD refinement diffs)
+        # 2) v0_prd_mindmap.html (100% Locked PRD v0 Blueprint Mindmap)
+        # 3) code_rounds/dual_diff_round_*.html + dual_diff_vn_final.html (Lower-Half code loop & vn converged diff)
+        # 4) mindmap.html (Final Converged vn Interactive SVG Mindmap with PRD v0 root, submodules, modules, functions & globals)
+        # 5) index.html (Full-Lifecycle Visual Evolution Dashboard)
+        final_ast = index_repository_ast(rel_wt, registry=self.registry, explicit_files=assigned_sources)
         mindmap_nodes: list[MindmapNodeMeta] = (
             list(parsed.mindmap_nodes) if isinstance(parsed, (FinalAssemblyOutput, AnnotationBatchOutput)) else []
         )
         audit_subdir = "docs/bootstrap_audit" if mode == "self_bootstrap" else "docs/v0x_audit"
+        audit_dir = rel_wt / audit_subdir
+        draft_dir = audit_dir / "draft_diffs"
+        rounds_dir = audit_dir / "code_rounds"
+        draft_dir.mkdir(parents=True, exist_ok=True)
+        rounds_dir.mkdir(parents=True, exist_ok=True)
+
+        session_dir = self.project_root / ".v0x" / "sessions" / sid
+        draft_meta_by_file = {
+            Path(str(m.get("session_relpath", ""))).name: m
+            for m in payload.get("draft_diff_meta", [])
+            if isinstance(m, dict)
+        }
+        published_drafts: list[dict[str, str]] = []
+        for src_html in sorted(session_dir.glob("dual_diff_draft_*.html")):
+            dst_html = draft_dir / src_html.name
+            shutil.copy2(src_html, dst_html)
+            meta = draft_meta_by_file.get(src_html.name, {})
+            sc = meta.get("readiness_score")
+            badge = f"{sc}/100" if sc is not None else "DRAFT"
+            badge_cls = "ok" if sc == 100 else "warn"
+            published_drafts.append(
+                {
+                    "label": src_html.stem.replace("dual_diff_", "PRD "),
+                    "href": f"draft_diffs/{src_html.name}",
+                    "badge": badge,
+                    "badge_cls": badge_cls,
+                    "summary": (
+                        f"Tag: {meta.get('version_tag', src_html.stem)} | "
+                        f"Vertical diffs: {meta.get('vertical_diff_count', 0)} | "
+                        f"Horizontal diffs: {meta.get('horizontal_diff_count', 0)}"
+                    ),
+                }
+            )
+
+        published_rounds: list[dict[str, str]] = []
+        for src_html in sorted(session_dir.glob("dual_diff_round_*.html")):
+            dst_html = rounds_dir / src_html.name
+            shutil.copy2(src_html, dst_html)
+            published_rounds.append(
+                {
+                    "label": src_html.stem.replace("dual_diff_", "Code "),
+                    "href": f"code_rounds/{src_html.name}",
+                    "badge": "ITERATION",
+                    "badge_cls": "",
+                    "summary": f"Lower-half convergence diagnostic report ({src_html.name}).",
+                }
+            )
+        vn_final_src = session_dir / "dual_diff_vn_final.html"
+        if vn_final_src.is_file():
+            shutil.copy2(vn_final_src, rounds_dir / vn_final_src.name)
+            published_rounds.append(
+                {
+                    "label": f"Final v{round_num} Converged",
+                    "href": f"code_rounds/{vn_final_src.name}",
+                    "badge": "CONVERGED 7/7",
+                    "badge_cls": "ok",
+                    "summary": f"Zero vertical diffs vs v0; all T1-T5 tests and 100% semantic/signature checks passed.",
+                }
+            )
+
+        base_links = {
+            "timeline": "index.html",
+            "v0_mindmap": "v0_prd_mindmap.html",
+            "vn_mindmap": "mindmap.html",
+            "draft_diffs": [{"label": d["label"], "href": d["href"]} for d in published_drafts],
+            "code_rounds": [{"label": r["label"], "href": r["href"]} for r in published_rounds],
+        }
+
+        v0_pub_rel = f"{audit_subdir}/v0_prd_mindmap.html"
+        render_prd_v0_mindmap_html(
+            v0_prd.project_name,
+            v0_prd,
+            rel_wt / v0_pub_rel,
+            repo_root=rel_wt,
+            audit_links={**base_links, "current_page": "v0_mindmap"},
+        )
+
         mindmap_rel = f"{audit_subdir}/mindmap.html"
         render_interactive_mindmap_html(
             v0_prd.project_name,
@@ -1624,16 +1754,36 @@ class V0xStateMachine:
             workspace_root=rel_wt,
             output_path=rel_wt / mindmap_rel,
             repo_root=rel_wt,
+            audit_links={**base_links, "current_page": "vn_mindmap"},
+            version_label=f"Final v{round_num} Architecture",
         )
+
+        hits = int(payload.get("post_round_1_cache_hits", 0))
+        total = int(payload.get("post_round_1_total_checks", 0))
+        ratio = 0.0 if total == 0 else (hits / total)
+        render_evolution_timeline_html(
+            v0_prd.project_name,
+            mode,
+            sid,
+            {
+                "total_rounds": round_num,
+                "cache_hit_ratio": ratio,
+                "modules_count": len(v0_prd.modules),
+                "draft_diffs": published_drafts,
+                "v0_mindmap": "v0_prd_mindmap.html",
+                "code_rounds": published_rounds,
+                "vn_mindmap": "mindmap.html",
+            },
+            rel_wt / f"{audit_subdir}/index.html",
+            repo_root=rel_wt,
+        )
+
         payload["final_mindmap_relpath"] = mindmap_rel
         payload["latest_visual_report_relpath"] = mindmap_rel
 
         if mode == "self_bootstrap":
             from v0x import __version__
 
-            hits = int(payload.get("post_round_1_cache_hits", 0))
-            total = int(payload.get("post_round_1_total_checks", 0))
-            ratio = 0.0 if total == 0 else (hits / total)
             audit_rep = BootstrapAuditReport(
                 host_skill_version=__version__,
                 target_repo_baseline_sha=row["base_target_sha"],

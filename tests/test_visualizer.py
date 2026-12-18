@@ -20,7 +20,9 @@ from v0x.core.schemas import (
 from v0x.engines.visualizer import (
     VisualizerError,
     render_dual_diff_html,
+    render_evolution_timeline_html,
     render_interactive_mindmap_html,
+    render_prd_v0_mindmap_html,
     safe_embed_json,
 )
 from v0x.infra.ast_indexer import index_repository_ast
@@ -114,6 +116,12 @@ def test_mindmap_embeds_real_privacy_scanner_cli_and_xss_payload_zero_exemption(
     data = _extract_embedded_json(html, "v0x-mindmap-data")
     assert data["source_degraded"] is False
     nodes_by_id = {n["entity_id"]: n for n in data["nodes"]}  # type: ignore[index]
+    # Root is PRD v0, intermediate submodule chain exists, and global variables are extracted as leaves!
+    assert nodes_by_id["project::V0x"]["label"] == "PRD v0 · V0x"
+    assert "submodule::v0x" in nodes_by_id
+    assert "submodule::v0x/infra" in nodes_by_id
+    assert nodes_by_id["v0x/infra/privacy_scanner.py"]["parent_entity_id"] == "submodule::v0x/infra"
+    assert any(n["node_kind"] == "variable" for n in data["nodes"])  # type: ignore[union-attr]
     pub_node = nodes_by_id["v0x/cli.py::publish_cmd"]
     real_fp = ast_idx.entities["v0x/cli.py::publish_cmd"]
     assert pub_node["start_line"] == real_fp.start_line and pub_node["start_line"] != 999
@@ -121,6 +129,27 @@ def test_mindmap_embeds_real_privacy_scanner_cli_and_xss_payload_zero_exemption(
     assert pub_node["downstream_entity_ids"] == real_fp.direct_downstream_ids
     assert "v0x/infra/privacy_scanner.py" in data["source_files"]  # type: ignore[operator]
     assert "v0x/cli.py" in data["source_files"]  # type: ignore[operator]
+
+    # Verify pure PRD v0 blueprint mindmap & full-lifecycle timeline render cleanly and pass privacy scan
+    v0_out = tmp_path / "docs" / "audit" / "v0_prd_mindmap.html"
+    render_prd_v0_mindmap_html("V0x", prd, v0_out, repo_root=tmp_path)
+    assert v0_out.is_file()
+    v0_data = _extract_embedded_json(v0_out.read_text(encoding="utf-8"), "v0x-mindmap-data")
+    v0_nodes = {n["entity_id"]: n for n in v0_data["nodes"]}  # type: ignore[index]
+    assert v0_nodes["project::V0x"]["label"] == "PRD v0 · V0x"
+    assert "submodule::PRD_BOUNDARIES" in v0_nodes
+
+    tl_out = tmp_path / "docs" / "audit" / "index.html"
+    render_evolution_timeline_html(
+        "V0x",
+        "self_bootstrap",
+        "s-test",
+        {"total_rounds": 2, "draft_diffs": [], "v0_mindmap": "v0_prd_mindmap.html", "code_rounds": [], "vn_mindmap": "mindmap.html"},
+        tl_out,
+        repo_root=tmp_path,
+    )
+    assert tl_out.is_file()
+    assert scan_paths(tmp_path, ["docs/audit/v0_prd_mindmap.html", "docs/audit/index.html"]).passed
 
 
 def test_mindmap_2mb_graceful_degradation_120_line_windows(tmp_path: Path) -> None:
