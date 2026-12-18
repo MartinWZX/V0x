@@ -343,15 +343,21 @@ def render_prd_v0_mindmap_html(
     *,
     repo_root: Path | None = None,
     audit_links: dict[str, Any] | None = None,
+    version_label: str = "PRD v0 Blueprint (100% Locked)",
 ) -> Path:
-    """Render pure locked PRD v0 Blueprint Mindmap (Root=PRD v0 -> submodules -> modules -> types/functions)."""
+    """Render pure PRD Blueprint Mindmap (Root=PRD -> submodules -> modules -> types/functions)."""
     root_id = f"project::{project_name}"
+    root_label = (
+        f"PRD v0 · {project_name}"
+        if v0_prd.version_tag == "v0"
+        else f"PRD {v0_prd.version_tag} · {project_name}"
+    )
     node_map: dict[str, MindmapNodeMeta] = {
         root_id: MindmapNodeMeta(
             entity_id=root_id,
             parent_entity_id=None,
             node_kind="project",
-            label=f"PRD v0 · {project_name}",
+            label=root_label,
             responsibility_summary=_format_prd_v0_root_summary(v0_prd),
         )
     }
@@ -453,7 +459,7 @@ def render_prd_v0_mindmap_html(
 
     payload: dict[str, Any] = {
         "project_name": project_name,
-        "version_label": "PRD v0 Blueprint (100% Locked)",
+        "version_label": version_label,
         "source_degraded": False,
         "total_source_bytes": 0,
         "nodes": [n.model_dump(mode="json") for n in ordered],

@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import sys
 from typing import Any, Optional
+import webbrowser
 
 import typer
 
@@ -15,6 +16,7 @@ from v0x.core.protocol_broker import ProtocolBrokerError
 from v0x.core.state_machine import StateMachineError, V0xStateMachine
 from v0x.drivers.auto_driver import DriverError
 from v0x.engines.test_runner import SandboxError
+from v0x.engines.web_server import V0xDashboardServer
 from v0x.infra.git_publisher import PublishError, publish_milestone
 from v0x.infra.worktree_manager import WorktreeError
 from v0x.integrations.mcp_server import run_mcp_stdio
@@ -31,6 +33,7 @@ _KNOWN_COMMANDS: frozenset[str] = frozenset(
         "run",
         "setup",
         "status",
+        "ui",
         "init",
         "next",
         "submit",
@@ -124,11 +127,24 @@ def run_cmd(
         None, "--target-languages", help="Comma-separated canonical lowercase languages."
     ),
     project_root: Path = typer.Option(Path("."), "--project-root", help="Target directory (auto-inits Git if needed)."),
+    ui: bool = typer.Option(False, "--ui", help="Start built-in read-only live web monitor alongside run."),
+    ui_port: int = typer.Option(8765, "--ui-port", help="Port for built-in live web monitor (used with --ui)."),
+    lang: Optional[str] = typer.Option(None, "--lang", help="Optional initial UI language: en|zh (also switchable in Web UI)."),
     json_output: bool = typer.Option(False, "--json", help="Emit JSON output to stdout."),
 ) -> None:
     """Run one-command end-to-end V0 -> V1 -> ... -> Vn autonomous convergence."""
     langs = [x.strip().lower() for x in target_languages.split(",") if x.strip()] if target_languages else None
     prompt_fn = (lambda msg: typer.prompt(msg)) if not auto else None
+    ui_server: V0xDashboardServer | None = None
+    if ui:
+        norm_lang = lang.strip().lower() if lang else "en"
+        if norm_lang not in ("en", "zh"):
+            _emit_error("INVALID_UI_LANG", f"Unsupported UI language: {lang} (expected en or zh)", json_output=json_output)
+            return
+        ui_server = V0xDashboardServer(project_root, port=ui_port, default_lang=norm_lang)
+        url = ui_server.start()
+        display_url = f"{url}/?lang={norm_lang}" if lang else f"{url}/"
+        typer.echo(f"V0x Live Monitor (read-only): {display_url}", err=True)
     try:
         summary = run_autopilot(
             project_root,
@@ -142,6 +158,9 @@ def run_cmd(
     except (StateMachineError, DriverError, WorktreeError, ProtocolBrokerError, SandboxError) as exc:
         _emit_error(exc.code, exc.message, json_output=json_output)
         return
+    finally:
+        if ui_server is not None:
+            ui_server.stop()
     _emit(summary, json_output=json_output)
 
 
@@ -199,6 +218,41 @@ def status_cmd(
         _emit_error(exc.code, exc.message, json_output=json_output)
         return
     _emit(res, json_output=json_output)
+
+
+@app.command("ui")
+def ui_cmd(
+    host: str = typer.Option("127.0.0.1", "--host", help="Bind host address (default loopback 127.0.0.1)."),
+    port: int = typer.Option(8765, "--port", help="Bind port (use 0 for OS-assigned ephemeral port)."),
+    lang: Optional[str] = typer.Option(None, "--lang", help="Optional initial UI language: en|zh (switchable anytime in Web UI)."),
+    poll_interval: float = typer.Option(0.5, "--poll-interval", help="SSE ledger poll interval in seconds."),
+    open_browser: bool = typer.Option(False, "--open/--no-open", help="Open dashboard URL in default browser."),
+    project_root: Path = typer.Option(Path("."), "--project-root", help="Target project root directory."),
+) -> None:
+    """Launch built-in read-only live web monitor dashboard with EN/ZH UI toggle."""
+    norm_lang = lang.strip().lower() if lang else "en"
+    if norm_lang not in ("en", "zh"):
+        _emit_error("INVALID_UI_LANG", f"Unsupported UI language: {lang} (expected en or zh)", json_output=False)
+        return
+    srv = V0xDashboardServer(
+        project_root,
+        host=host,
+        port=port,
+        poll_interval=poll_interval,
+        default_lang=norm_lang,
+    )
+    url = srv.start()
+    full_url = f"{url}/?lang={norm_lang}" if lang else f"{url}/"
+    typer.echo(f"V0x Live Monitor (read-only) listening at {full_url}")
+    if open_browser:
+        webbrowser.open(full_url)
+    try:
+        while srv._thread is not None and srv._thread.is_alive():
+            srv._thread.join(timeout=0.5)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        srv.stop()
 
 
 # ==========================================

@@ -644,6 +644,18 @@ class V0xStateMachine:
         payload["current_clean_prd"] = baseline_prd.model_dump(mode="json")
         payload["target_languages"] = list(baseline_prd.target_languages)
 
+        base_mm_rel = f".v0x/sessions/{sid}/mindmap_baseline.html"
+        render_prd_v0_mindmap_html(
+            baseline_prd.project_name,
+            baseline_prd,
+            self.project_root / base_mm_rel,
+            repo_root=self.project_root,
+            version_label="Baseline PRD (Agent 1C)",
+        )
+        payload["baseline_mindmap_relpath"] = base_mm_rel
+        if base_mm_rel not in payload["audit_history"]:
+            payload["audit_history"].append(base_mm_rel)
+
         next_pkt = self._build_agent_1a_dispatch(
             sid=sid,
             mode=mode,
@@ -724,9 +736,20 @@ class V0xStateMachine:
         )
         vis_rel = f".v0x/sessions/{sid}/dual_diff_draft_{draft_round}.html"
         render_dual_diff_html(dd, self.project_root / vis_rel, repo_root=self.project_root)
+        draft_mm_rel = f".v0x/sessions/{sid}/mindmap_draft_{draft_round}.html"
+        render_prd_v0_mindmap_html(
+            proposed.project_name,
+            proposed,
+            self.project_root / draft_mm_rel,
+            repo_root=self.project_root,
+            version_label=f"PRD {proposed.version_tag} ({score}/100)",
+        )
         payload["latest_visual_report_relpath"] = vis_rel
+        payload["latest_draft_mindmap_relpath"] = draft_mm_rel
         if vis_rel not in payload["audit_history"]:
             payload["audit_history"].append(vis_rel)
+        if draft_mm_rel not in payload["audit_history"]:
+            payload["audit_history"].append(draft_mm_rel)
         draft_meta = payload.setdefault("draft_diff_meta", [])
         draft_meta.append(
             {
@@ -737,6 +760,7 @@ class V0xStateMachine:
                 "vertical_diff_count": len(vert_prd_diffs),
                 "horizontal_diff_count": len(horiz_prd_diffs),
                 "session_relpath": vis_rel,
+                "mindmap_relpath": draft_mm_rel,
             }
         )
 
@@ -1059,6 +1083,22 @@ class V0xStateMachine:
             )
 
         ast_idx = index_repository_ast(pure_dir, registry=self.registry, explicit_files=strip_res.source_files)
+        round_mm_rel = f".v0x/sessions/{sid}/mindmap_round_{round_num}.html"
+        render_interactive_mindmap_html(
+            v0_prd.project_name,
+            v0_prd,
+            [],
+            ast_idx,
+            workspace_root=pure_dir,
+            output_path=self.project_root / round_mm_rel,
+            repo_root=self.project_root,
+            version_label=f"Code Round v{round_num}",
+        )
+        payload["latest_round_mindmap_relpath"] = round_mm_rel
+        round_mm_map = payload.setdefault("round_mindmaps", {})
+        round_mm_map[str(round_num)] = round_mm_rel
+        if round_mm_rel not in payload["audit_history"]:
+            payload["audit_history"].append(round_mm_rel)
         return self._advance_test_tiers(
             tx=tx,
             row=row,
@@ -1688,33 +1728,47 @@ class V0xStateMachine:
             sc = meta.get("readiness_score")
             badge = f"{sc}/100" if sc is not None else "DRAFT"
             badge_cls = "ok" if sc == 100 else "warn"
-            published_drafts.append(
-                {
-                    "label": src_html.stem.replace("dual_diff_", "PRD "),
-                    "href": f"draft_diffs/{src_html.name}",
-                    "badge": badge,
-                    "badge_cls": badge_cls,
-                    "summary": (
-                        f"Tag: {meta.get('version_tag', src_html.stem)} | "
-                        f"Vertical diffs: {meta.get('vertical_diff_count', 0)} | "
-                        f"Horizontal diffs: {meta.get('horizontal_diff_count', 0)}"
-                    ),
-                }
-            )
+            draft_suffix = src_html.stem.replace("dual_diff_", "")
+            mm_src = session_dir / f"mindmap_{draft_suffix}.html"
+            mm_href = ""
+            if mm_src.is_file():
+                shutil.copy2(mm_src, draft_dir / mm_src.name)
+                mm_href = f"draft_diffs/{mm_src.name}"
+            draft_entry: dict[str, str] = {
+                "label": src_html.stem.replace("dual_diff_", "PRD "),
+                "href": f"draft_diffs/{src_html.name}",
+                "badge": badge,
+                "badge_cls": badge_cls,
+                "summary": (
+                    f"Tag: {meta.get('version_tag', src_html.stem)} | "
+                    f"Vertical diffs: {meta.get('vertical_diff_count', 0)} | "
+                    f"Horizontal diffs: {meta.get('horizontal_diff_count', 0)}"
+                ),
+            }
+            if mm_href:
+                draft_entry["mindmap_href"] = mm_href
+            published_drafts.append(draft_entry)
 
         published_rounds: list[dict[str, str]] = []
         for src_html in sorted(session_dir.glob("dual_diff_round_*.html")):
             dst_html = rounds_dir / src_html.name
             shutil.copy2(src_html, dst_html)
-            published_rounds.append(
-                {
-                    "label": src_html.stem.replace("dual_diff_", "Code "),
-                    "href": f"code_rounds/{src_html.name}",
-                    "badge": "ITERATION",
-                    "badge_cls": "",
-                    "summary": f"Lower-half convergence diagnostic report ({src_html.name}).",
-                }
-            )
+            round_suffix = src_html.stem.replace("dual_diff_", "")
+            mm_src = session_dir / f"mindmap_{round_suffix}.html"
+            mm_href = ""
+            if mm_src.is_file():
+                shutil.copy2(mm_src, rounds_dir / mm_src.name)
+                mm_href = f"code_rounds/{mm_src.name}"
+            round_entry: dict[str, str] = {
+                "label": src_html.stem.replace("dual_diff_", "Code "),
+                "href": f"code_rounds/{src_html.name}",
+                "badge": "ITERATION",
+                "badge_cls": "",
+                "summary": f"Lower-half convergence diagnostic report ({src_html.name}).",
+            }
+            if mm_href:
+                round_entry["mindmap_href"] = mm_href
+            published_rounds.append(round_entry)
         vn_final_src = session_dir / "dual_diff_vn_final.html"
         if vn_final_src.is_file():
             shutil.copy2(vn_final_src, rounds_dir / vn_final_src.name)

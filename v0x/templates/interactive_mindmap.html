@@ -87,6 +87,26 @@
     }
     .btn:hover { background: #374151; }
     .btn.active { background: #0284c7; border-color: #38bdf8; color: #fff; }
+    .lang-switch {
+      display: inline-flex;
+      border: 1px solid #374151;
+      border-radius: 999px;
+      overflow: hidden;
+      background: #030712;
+    }
+    .lang-btn {
+      border: 0;
+      background: transparent;
+      color: var(--muted);
+      padding: 4px 9px;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .lang-btn.active {
+      background: #0284c7;
+      color: #fff;
+    }
     .pill {
       font-size: 11px;
       padding: 2px 8px;
@@ -276,6 +296,10 @@
       <button id="btn-mode-canvas" type="button" class="btn">Wide Canvas</button>
       <button id="btn-mode-tree" type="button" class="btn">Outline + Source</button>
       <input id="search-input" type="search" placeholder="Filter modules, functions, globals...">
+      <div class="lang-switch" role="group" aria-label="Language">
+        <button id="lang-en" type="button" class="lang-btn">EN</button>
+        <button id="lang-zh" type="button" class="lang-btn">中文</button>
+      </div>
     </div>
   </header>
   <nav id="lifecycle-nav" class="nav-bar"></nav>
@@ -291,12 +315,12 @@
       </div>
       <svg id="mindmap-svg"></svg>
       <div class="legend">
-        <span class="legend-item"><span class="dot" style="background:var(--k-project)"></span>PRD v0 Root</span>
-        <span class="legend-item"><span class="dot" style="background:var(--k-submodule)"></span>Submodule</span>
-        <span class="legend-item"><span class="dot" style="background:var(--k-module)"></span>Module</span>
-        <span class="legend-item"><span class="dot" style="background:var(--k-type)"></span>Type/Class</span>
-        <span class="legend-item"><span class="dot" style="background:var(--k-func)"></span>Function/Method</span>
-        <span class="legend-item"><span class="dot" style="background:var(--k-var)"></span>Global/Const</span>
+        <span class="legend-item"><span class="dot" style="background:var(--k-project)"></span><span id="leg-project">PRD v0 Root</span></span>
+        <span class="legend-item"><span class="dot" style="background:var(--k-submodule)"></span><span id="leg-submodule">Submodule</span></span>
+        <span class="legend-item"><span class="dot" style="background:var(--k-module)"></span><span id="leg-module">Module</span></span>
+        <span class="legend-item"><span class="dot" style="background:var(--k-type)"></span><span id="leg-type">Type/Class</span></span>
+        <span class="legend-item"><span class="dot" style="background:var(--k-func)"></span><span id="leg-func">Function/Method</span></span>
+        <span class="legend-item"><span class="dot" style="background:var(--k-var)"></span><span id="leg-var">Global/Const</span></span>
       </div>
     </section>
     <section class="detail-pane">
@@ -312,6 +336,81 @@
   <script id="v0x-mindmap-data" type="application/json">{{ payload_json | safe }}</script>
   <script>
     (function () {
+      const I18N = {
+        en: {
+          docTitle: "V0x Interactive Architecture Mindmap",
+          headingPrefix: "V0x Mindmap · ",
+          degradedPill: "2MB Windowed Source Mode",
+          btnHybrid: "Mindmap + Tree",
+          btnCanvas: "Wide Canvas",
+          btnTree: "Outline + Source",
+          searchPlaceholder: "Filter modules, functions, globals...",
+          btnFit: "Fit",
+          btnExpandMod: "To Modules",
+          btnExpandAll: "Expand All",
+          legProject: "PRD v0 Root",
+          legSubmodule: "Submodule",
+          legModule: "Module",
+          legType: "Type/Class",
+          legFunc: "Function/Method",
+          legVar: "Global/Const",
+          selectPrompt: "Select a node to inspect",
+          navOverview: "Lifecycle Overview",
+          navV0: "PRD v0 Blueprint",
+          navVn: "Final vn Mindmap",
+          noFileMsg: "Architectural / PRD specification node (no single source file).",
+          blueprintPathMsg: "PRD Blueprint node -> target path: ",
+          nodesSummary: function (total, c) {
+            return String(total) + " nodes (" + c.module + " mods, " + c.type_container + " types, " + c.function + " funcs, " + c.variable + " globals)";
+          }
+        },
+        zh: {
+          docTitle: "V0x 交互式架构脑图",
+          headingPrefix: "V0x 架构脑图 · ",
+          degradedPill: "2MB 窗口源码降级模式",
+          btnHybrid: "脑图 + 目录树",
+          btnCanvas: "宽画布模式",
+          btnTree: "大纲 + 源码",
+          searchPlaceholder: "搜索模块、类型、函数、全局常量...",
+          btnFit: "适配画布",
+          btnExpandMod: "展开至模块",
+          btnExpandAll: "全部展开",
+          legProject: "PRD 根节点",
+          legSubmodule: "子模块/目录",
+          legModule: "源码模块",
+          legType: "类型/类",
+          legFunc: "函数/方法",
+          legVar: "全局/常量",
+          selectPrompt: "点击任意节点查看契约与源码",
+          navOverview: "生命周期总览",
+          navV0: "PRD v0 蓝图",
+          navVn: "终版 vn 脑图",
+          noFileMsg: "架构 / PRD 规范节点（无单一源码文件）。",
+          blueprintPathMsg: "PRD 蓝图节点 -> 目标路径：",
+          nodesSummary: function (total, c) {
+            return String(total) + " 节点（" + c.module + " 模块，" + c.type_container + " 类型，" + c.function + " 函数，" + c.variable + " 常量）";
+          }
+        }
+      };
+
+      function detectInitialLang() {
+        try {
+          const qp = new URLSearchParams(window.location.search).get("lang");
+          if (qp === "zh" || qp === "en") return qp;
+        } catch (_) {}
+        try {
+          const saved = window.localStorage.getItem("v0x_ui_lang");
+          if (saved === "zh" || saved === "en") return saved;
+        } catch (_) {}
+        const nav = (navigator.language || "").toLowerCase();
+        return nav.startsWith("zh") ? "zh" : "en";
+      }
+
+      let currentLang = detectInitialLang();
+      function t(key) {
+        return (I18N[currentLang] && I18N[currentLang][key]) || I18N.en[key] || key;
+      }
+
       const data = JSON.parse(document.getElementById("v0x-mindmap-data").textContent || "{}");
       const nodes = data.nodes || [];
       const sourceFiles = data.source_files || {};
@@ -329,28 +428,26 @@
         childrenByParent.get(pid).push(n);
       }
 
-      document.getElementById("project-heading").textContent = "V0x Mindmap · " + String(data.project_name || "");
       document.getElementById("version-pill").textContent = String(data.version_label || "PRD v0 -> vn");
-      document.getElementById("node-count-pill").textContent =
-        String(nodes.length) + " nodes (" +
-        kindCounts.module + " mods, " +
-        kindCounts.type_container + " types, " +
-        kindCounts.function + " funcs, " +
-        kindCounts.variable + " globals)";
       if (data.source_degraded) {
         document.getElementById("degraded-pill").style.display = "inline-block";
       }
 
-      // Render top lifecycle navigation bar if audit_links exist
       const navEl = document.getElementById("lifecycle-nav");
-      const hasLinks = auditLinks && (auditLinks.timeline || auditLinks.v0_mindmap || auditLinks.vn_mindmap);
-      if (hasLinks) {
+      function renderNavBar() {
+        navEl.textContent = "";
+        const hasLinks = auditLinks && (auditLinks.timeline || auditLinks.v0_mindmap || auditLinks.vn_mindmap);
+        if (!hasLinks) return;
         navEl.classList.add("visible");
+        function withLang(href) {
+          const sep = href.indexOf("?") >= 0 ? "&" : "?";
+          return href + sep + "lang=" + encodeURIComponent(currentLang);
+        }
         function addNavLink(label, href, isCurrent) {
           if (!href) return;
           const a = document.createElement("a");
           a.className = "nav-link" + (isCurrent ? " current" : "");
-          a.href = href;
+          a.href = withLang(href);
           a.textContent = label;
           navEl.appendChild(a);
         }
@@ -360,9 +457,9 @@
           sp.textContent = "|";
           navEl.appendChild(sp);
         }
-        addNavLink("Lifecycle Overview", auditLinks.timeline, false);
-        addNavLink("PRD v0 Blueprint", auditLinks.v0_mindmap, auditLinks.current_page === "v0_mindmap");
-        addNavLink("Final vn Mindmap", auditLinks.vn_mindmap, auditLinks.current_page === "vn_mindmap");
+        addNavLink(t("navOverview"), auditLinks.timeline, false);
+        addNavLink(t("navV0"), auditLinks.v0_mindmap, auditLinks.current_page === "v0_mindmap");
+        addNavLink(t("navVn"), auditLinks.vn_mindmap, auditLinks.current_page === "vn_mindmap");
         if (Array.isArray(auditLinks.draft_diffs) && auditLinks.draft_diffs.length > 0) {
           addSep();
           for (const d of auditLinks.draft_diffs) addNavLink(d.label, d.href, false);
@@ -449,7 +546,7 @@
         if (!node.file_relpath) {
           const msg = document.createElement("div");
           msg.style.color = "#9ca3af";
-          msg.textContent = "Architectural / PRD specification node (no single source file).";
+          msg.textContent = t("noFileMsg");
           sourceBox.appendChild(msg);
           return;
         }
@@ -464,7 +561,7 @@
         } else {
           const msg = document.createElement("div");
           msg.style.color = "#9ca3af";
-          msg.textContent = "PRD Blueprint node -> target path: " + String(node.file_relpath);
+          msg.textContent = t("blueprintPathMsg") + String(node.file_relpath);
           sourceBox.appendChild(msg);
           return;
         }
@@ -765,6 +862,61 @@
         });
       }
 
+      function applyChromeLanguage() {
+        document.documentElement.lang = currentLang === "zh" ? "zh-CN" : "en";
+        document.title = t("docTitle");
+        document.getElementById("lang-en").classList.toggle("active", currentLang === "en");
+        document.getElementById("lang-zh").classList.toggle("active", currentLang === "zh");
+        document.getElementById("project-heading").textContent = t("headingPrefix") + String(data.project_name || "");
+        document.getElementById("node-count-pill").textContent = t("nodesSummary")(nodes.length, kindCounts);
+        document.getElementById("degraded-pill").textContent = t("degradedPill");
+        document.getElementById("btn-mode-hybrid").textContent = t("btnHybrid");
+        document.getElementById("btn-mode-canvas").textContent = t("btnCanvas");
+        document.getElementById("btn-mode-tree").textContent = t("btnTree");
+        document.getElementById("search-input").placeholder = t("searchPlaceholder");
+        document.getElementById("btn-fit").textContent = t("btnFit");
+        document.getElementById("btn-expand-mod").textContent = t("btnExpandMod");
+        document.getElementById("btn-expand-all").textContent = t("btnExpandAll");
+        document.getElementById("leg-project").textContent = t("legProject");
+        document.getElementById("leg-submodule").textContent = t("legSubmodule");
+        document.getElementById("leg-module").textContent = t("legModule");
+        document.getElementById("leg-type").textContent = t("legType");
+        document.getElementById("leg-func").textContent = t("legFunc");
+        document.getElementById("leg-var").textContent = t("legVar");
+        renderNavBar();
+        if (selectedId && nodeById.has(selectedId)) {
+          renderSource(nodeById.get(selectedId));
+        } else {
+          metaTitle.textContent = t("selectPrompt");
+        }
+      }
+
+      function setLang(lang, notifyParent) {
+        if (lang !== "en" && lang !== "zh") return;
+        currentLang = lang;
+        try { window.localStorage.setItem("v0x_ui_lang", lang); } catch (_) {}
+        try {
+          const u = new URL(window.location.href);
+          if (u.searchParams.has("lang")) {
+            u.searchParams.set("lang", lang);
+            window.history.replaceState(null, "", u.toString());
+          }
+        } catch (_) {}
+        applyChromeLanguage();
+        if (notifyParent && window.parent && window.parent !== window) {
+          try { window.parent.postMessage({ type: "v0x:lang-changed", lang: lang }, "*"); } catch (_) {}
+        }
+      }
+
+      document.getElementById("lang-en").addEventListener("click", function () { setLang("en", true); });
+      document.getElementById("lang-zh").addEventListener("click", function () { setLang("zh", true); });
+      window.addEventListener("message", function (ev) {
+        if (ev && ev.data && ev.data.type === "v0x:set-lang") {
+          setLang(ev.data.lang, false);
+        }
+      });
+
+      applyChromeLanguage();
       renderTree("");
       renderSvg(true);
       if (nodes.length > 0) selectNode(nodes[0], null);

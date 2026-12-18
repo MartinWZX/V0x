@@ -39,6 +39,32 @@
       justify-content: space-between;
       gap: 12px;
     }
+    .right-tools {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+    .lang-switch {
+      display: inline-flex;
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      overflow: hidden;
+      background: #0b1220;
+    }
+    .lang-btn {
+      border: 0;
+      background: transparent;
+      color: var(--muted);
+      padding: 3px 9px;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .lang-btn.active {
+      background: #0284c7;
+      color: #fff;
+    }
     .badge {
       display: inline-block;
       padding: 3px 10px;
@@ -125,14 +151,20 @@
   <div class="header">
     <div class="title-row">
       <h1 id="report-title" style="margin:0;font-size:20px;">V0x Dual-Diff</h1>
-      <div id="status-badges"></div>
+      <div class="right-tools">
+        <div id="status-badges"></div>
+        <div class="lang-switch" role="group" aria-label="Language">
+          <button id="lang-en" type="button" class="lang-btn">EN</button>
+          <button id="lang-zh" type="button" class="lang-btn">中文</button>
+        </div>
+      </div>
     </div>
     <div id="meta-line" class="meta"></div>
     <div id="raw-banner" class="banner" style="display:none;"></div>
   </div>
 
   <div id="fast-fail-card" class="card" style="display:none;margin-bottom:16px;border-color:#ef4444;">
-    <h2 style="color:#fca5a5;">Fast-Fail Diagnostics</h2>
+    <h2 id="fast-fail-title" style="color:#fca5a5;">Fast-Fail Diagnostics</h2>
     <div id="fast-fail-body"></div>
   </div>
 
@@ -150,64 +182,108 @@
   <script id="v0x-dual-diff-data" type="application/json">{{ payload_json | safe }}</script>
   <script>
     (function () {
+      const I18N = {
+        en: {
+          docTitle: "V0x Dual-Diff Report",
+          titlePrefix: "V0x Dual-Diff · Round ",
+          phasePre: "Upper-Half PRD Refinement",
+          phasePost: "Lower-Half Code Convergence",
+          stageRank: "Stage Rank",
+          converged: "CONVERGED",
+          fastFail: "FAST-FAIL",
+          stagnation: "STAGNATION",
+          anchor: "Anchor",
+          prev: "Prev",
+          current: "Current",
+          fingerprint: "Fingerprint",
+          fastFailTitle: "Fast-Fail Diagnostics",
+          failedTier: "Failed Tier",
+          failedEntities: "Failed Entities",
+          verticalDiff: "Vertical Diff",
+          horizontalDiff: "Horizontal Diff",
+          vs: "vs",
+          zeroDiffs: "Zero differences.",
+          expected: "Expected",
+          actual: "Actual",
+          rationale: "Rationale",
+          verdictLabels: {
+            MISSING: "MISSING",
+            CONFLICT: "CONFLICT",
+            REDUNDANT: "REDUNDANT",
+            EQUIVALENT: "EQUIVALENT"
+          }
+        },
+        zh: {
+          docTitle: "V0x 双栏演进差异报告",
+          titlePrefix: "V0x 双栏差异 · 第 ",
+          titleRoundSuffix: " 轮",
+          phasePre: "第一层 · 需求精炼",
+          phasePost: "第二层 · 代码收敛",
+          stageRank: "阶段进度",
+          converged: "已收敛",
+          fastFail: "快速失败",
+          stagnation: "检测到停滞",
+          anchor: "锚点版本",
+          prev: "上一轮",
+          current: "当前版本",
+          fingerprint: "进度指纹",
+          fastFailTitle: "快速失败诊断",
+          failedTier: "失败层级",
+          failedEntities: "失败实体",
+          verticalDiff: "纵向差异",
+          horizontalDiff: "横向差异",
+          vs: "对比",
+          zeroDiffs: "零差异。",
+          expected: "期望契约",
+          actual: "实际实现",
+          rationale: "判定依据",
+          verdictLabels: {
+            MISSING: "缺失 MISSING",
+            CONFLICT: "冲突 CONFLICT",
+            REDUNDANT: "冗余 REDUNDANT",
+            EQUIVALENT: "等价 EQUIVALENT"
+          }
+        }
+      };
+
+      function detectInitialLang() {
+        try {
+          const qp = new URLSearchParams(window.location.search).get("lang");
+          if (qp === "zh" || qp === "en") return qp;
+        } catch (_) {}
+        try {
+          const saved = window.localStorage.getItem("v0x_ui_lang");
+          if (saved === "zh" || saved === "en") return saved;
+        } catch (_) {}
+        const nav = (navigator.language || "").toLowerCase();
+        return nav.startsWith("zh") ? "zh" : "en";
+      }
+
+      let currentLang = detectInitialLang();
       const dataEl = document.getElementById("v0x-dual-diff-data");
       const data = JSON.parse(dataEl.textContent || "{}");
 
-      const titleEl = document.getElementById("report-title");
-      titleEl.textContent = "V0x Dual-Diff · Round " + String(data.round_num ?? 0) + " (" + String(data.phase || "") + ")";
-
-      const badgesEl = document.getElementById("status-badges");
-      function addBadge(label, cls) {
-        const sp = document.createElement("span");
-        sp.className = "badge" + (cls ? " " + cls : "");
-        sp.textContent = label;
-        sp.style.marginLeft = "6px";
-        badgesEl.appendChild(sp);
-      }
-      addBadge("stage_rank=" + String(data.stage_rank ?? 0) + "/7", "");
-      if (data.is_converged) addBadge("CONVERGED", "ok");
-      if (data.fast_fail_triggered) addBadge("FAST-FAIL", "err");
-      if (data.stagnation_detected) addBadge("STAGNATION", "warn");
-
-      const metaEl = document.getElementById("meta-line");
-      metaEl.textContent =
-        "Anchor: " + String(data.anchor_version_tag || "") +
-        " | Prev: " + String(data.prev_version_tag || "") +
-        " | Current: " + String(data.current_version_tag || "") +
-        " | Fingerprint: " + String(data.progress_fingerprint || "").slice(0, 12);
-
-      if (data.raw_prompt_banner) {
-        const bannerEl = document.getElementById("raw-banner");
-        bannerEl.style.display = "block";
-        bannerEl.textContent = String(data.raw_prompt_banner);
+      function t(key) {
+        return (I18N[currentLang] && I18N[currentLang][key]) || I18N.en[key] || key;
       }
 
-      if (data.fast_fail_triggered || (data.failed_entity_ids && data.failed_entity_ids.length > 0)) {
-        const ffCard = document.getElementById("fast-fail-card");
-        const ffBody = document.getElementById("fast-fail-body");
-        ffCard.style.display = "block";
-        const p = document.createElement("div");
-        p.className = "diff-detail";
-        p.textContent =
-          "Failed Tier: " + String(data.failed_tier || "PRECHECK") +
-          "\nFailed Entities: " + (data.failed_entity_ids || []).join(", ");
-        ffBody.appendChild(p);
+      function formatPhase(phase) {
+        if (phase === "pre_v0_refinement") return t("phasePre");
+        if (phase === "post_v0_convergence") return t("phasePost");
+        return String(phase || "");
       }
-
-      document.getElementById("vertical-title").textContent =
-        "Vertical Diff (" + String(data.current_version_tag || "") + " vs " + String(data.anchor_version_tag || "") + ")";
-      document.getElementById("horizontal-title").textContent =
-        "Horizontal Diff (" + String(data.current_version_tag || "") + " vs " + String(data.prev_version_tag || "") + ")";
 
       function renderDiffList(containerId, items) {
         const root = document.getElementById(containerId);
+        root.textContent = "";
         if (!items || items.length === 0) {
           const em = document.createElement("div");
           em.className = "empty";
-          em.textContent = "Zero differences.";
+          em.textContent = t("zeroDiffs");
           root.appendChild(em);
           return;
         }
+        const vMap = t("verdictLabels");
         for (const item of items) {
           const box = document.createElement("div");
           box.className = "diff-item";
@@ -219,8 +295,9 @@
           ent.textContent = String(item.entity_id || "") + " [" + String(item.aspect || "") + "]";
 
           const v = document.createElement("span");
-          v.className = "verdict " + String(item.verdict || "");
-          v.textContent = String(item.verdict || "");
+          const rawV = String(item.verdict || "");
+          v.className = "verdict " + rawV;
+          v.textContent = (vMap && vMap[rawV]) ? vMap[rawV] : rawV;
 
           head.appendChild(ent);
           head.appendChild(v);
@@ -229,16 +306,102 @@
           const detail = document.createElement("div");
           detail.className = "diff-detail";
           detail.textContent =
-            "Expected: " + String(item.expected_spec || "") +
-            "\nActual: " + String(item.actual_spec || "") +
-            "\nRationale: " + String(item.rationale || "");
+            t("expected") + ": " + String(item.expected_spec || "") +
+            "\n" + t("actual") + ": " + String(item.actual_spec || "") +
+            "\n" + t("rationale") + ": " + String(item.rationale || "");
           box.appendChild(detail);
           root.appendChild(box);
         }
       }
 
-      renderDiffList("vertical-list", data.vertical_diff_vs_anchor || []);
-      renderDiffList("horizontal-list", data.horizontal_diff_vs_prev || []);
+      function renderAll() {
+        document.documentElement.lang = currentLang === "zh" ? "zh-CN" : "en";
+        document.title = t("docTitle");
+        document.getElementById("lang-en").classList.toggle("active", currentLang === "en");
+        document.getElementById("lang-zh").classList.toggle("active", currentLang === "zh");
+
+        const titleEl = document.getElementById("report-title");
+        const roundStr = String(data.round_num ?? 0) + (currentLang === "zh" ? I18N.zh.titleRoundSuffix : "");
+        titleEl.textContent = t("titlePrefix") + roundStr + " (" + formatPhase(data.phase) + ")";
+
+        const badgesEl = document.getElementById("status-badges");
+        badgesEl.textContent = "";
+        function addBadge(label, cls) {
+          const sp = document.createElement("span");
+          sp.className = "badge" + (cls ? " " + cls : "");
+          sp.textContent = label;
+          sp.style.marginLeft = "6px";
+          badgesEl.appendChild(sp);
+        }
+        addBadge(t("stageRank") + " " + String(data.stage_rank ?? 0) + "/7", "");
+        if (data.is_converged) addBadge(t("converged"), "ok");
+        if (data.fast_fail_triggered) addBadge(t("fastFail"), "err");
+        if (data.stagnation_detected) addBadge(t("stagnation"), "warn");
+
+        const metaEl = document.getElementById("meta-line");
+        metaEl.textContent =
+          t("anchor") + ": " + String(data.anchor_version_tag || "") +
+          " | " + t("prev") + ": " + String(data.prev_version_tag || "") +
+          " | " + t("current") + ": " + String(data.current_version_tag || "") +
+          " | " + t("fingerprint") + ": " + String(data.progress_fingerprint || "").slice(0, 12);
+
+        if (data.raw_prompt_banner) {
+          const bannerEl = document.getElementById("raw-banner");
+          bannerEl.style.display = "block";
+          bannerEl.textContent = String(data.raw_prompt_banner);
+        }
+
+        const ffCard = document.getElementById("fast-fail-card");
+        const ffBody = document.getElementById("fast-fail-body");
+        document.getElementById("fast-fail-title").textContent = t("fastFailTitle");
+        ffBody.textContent = "";
+        if (data.fast_fail_triggered || (data.failed_entity_ids && data.failed_entity_ids.length > 0)) {
+          ffCard.style.display = "block";
+          const p = document.createElement("div");
+          p.className = "diff-detail";
+          p.textContent =
+            t("failedTier") + ": " + String(data.failed_tier || "PRECHECK") +
+            "\n" + t("failedEntities") + ": " + (data.failed_entity_ids || []).join(", ");
+          ffBody.appendChild(p);
+        } else {
+          ffCard.style.display = "none";
+        }
+
+        document.getElementById("vertical-title").textContent =
+          t("verticalDiff") + " (" + String(data.current_version_tag || "") + " " + t("vs") + " " + String(data.anchor_version_tag || "") + ")";
+        document.getElementById("horizontal-title").textContent =
+          t("horizontalDiff") + " (" + String(data.current_version_tag || "") + " " + t("vs") + " " + String(data.prev_version_tag || "") + ")";
+
+        renderDiffList("vertical-list", data.vertical_diff_vs_anchor || []);
+        renderDiffList("horizontal-list", data.horizontal_diff_vs_prev || []);
+      }
+
+      function setLang(lang, notifyParent) {
+        if (lang !== "en" && lang !== "zh") return;
+        currentLang = lang;
+        try { window.localStorage.setItem("v0x_ui_lang", lang); } catch (_) {}
+        try {
+          const u = new URL(window.location.href);
+          if (u.searchParams.has("lang")) {
+            u.searchParams.set("lang", lang);
+            window.history.replaceState(null, "", u.toString());
+          }
+        } catch (_) {}
+        renderAll();
+        if (notifyParent && window.parent && window.parent !== window) {
+          try { window.parent.postMessage({ type: "v0x:lang-changed", lang: lang }, "*"); } catch (_) {}
+        }
+      }
+
+      document.getElementById("lang-en").addEventListener("click", function () { setLang("en", true); });
+      document.getElementById("lang-zh").addEventListener("click", function () { setLang("zh", true); });
+      window.addEventListener("message", function (ev) {
+        if (ev && ev.data && ev.data.type === "v0x:set-lang") {
+          setLang(ev.data.lang, false);
+        }
+      });
+
+      renderAll();
     })();
   </script>
 </body>

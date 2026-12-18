@@ -276,6 +276,21 @@ class CacheLedger:
                 rows = rc.execute(sql, (limit,)).fetchall()
         return [str(r["session_id"]) for r in rows]
 
+    def list_sessions(self, limit: int = 50, *, conn: sqlite3.Connection | None = None) -> list[dict[str, Any]]:
+        """List recent sessions with parsed payloads ordered by updated_at DESC."""
+        sql = "SELECT * FROM sessions ORDER BY updated_at DESC LIMIT ?"
+        if conn is not None:
+            rows = conn.execute(sql, (limit,)).fetchall()
+        else:
+            with self.read_connection() as rc:
+                rows = rc.execute(sql, (limit,)).fetchall()
+        results: list[dict[str, Any]] = []
+        for r in rows:
+            out = dict(r)
+            out["payload"] = json.loads(out["payload_json"])
+            results.append(out)
+        return results
+
     # ==========================================
     # Table 2: dispatches
     # ==========================================
@@ -591,6 +606,83 @@ class CacheLedger:
             with self.read_connection() as rc:
                 rows = rc.execute(sql, (session_id,)).fetchall()
         return [DualDiffReport.model_validate_json(r["dual_diff_json"]) for r in rows]
+
+    def list_dispatches_for_session(
+        self,
+        session_id: str,
+        *,
+        limit: int = 200,
+        conn: sqlite3.Connection | None = None,
+    ) -> list[dict[str, Any]]:
+        """Return lightweight dispatch history rows for a session ordered newest-first."""
+        sql = """
+            SELECT dispatch_id, batch_id, session_id, round_num, agent_role,
+                   status, packet_json, retry_attempt, created_at, updated_at
+            FROM dispatches
+            WHERE session_id = ?
+            ORDER BY created_at DESC, dispatch_id DESC
+            LIMIT ?
+        """
+        if conn is not None:
+            rows = conn.execute(sql, (session_id, limit)).fetchall()
+        else:
+            with self.read_connection() as rc:
+                rows = rc.execute(sql, (session_id, limit)).fetchall()
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            pkt = json.loads(r["packet_json"])
+            out.append(
+                {
+                    "dispatch_id": str(r["dispatch_id"]),
+                    "batch_id": str(r["batch_id"]),
+                    "round_num": int(r["round_num"]),
+                    "agent_role": str(r["agent_role"]),
+                    "status": str(r["status"]),
+                    "retry_attempt": int(r["retry_attempt"]),
+                    "write_mode": pkt.get("write_mode", "read_only"),
+                    "target_entity_id": pkt.get("expected_target_entity_id"),
+                    "test_tier": pkt.get("expected_test_tier"),
+                    "created_at": str(r["created_at"]),
+                    "updated_at": str(r["updated_at"]),
+                }
+            )
+        return out
+
+    def list_receipts_for_session(
+        self,
+        session_id: str,
+        *,
+        limit: int = 200,
+        conn: sqlite3.Connection | None = None,
+    ) -> list[dict[str, Any]]:
+        """Return recent sandbox execution receipt summaries for a session ordered newest-first."""
+        sql = """
+            SELECT receipt_id, dispatch_id, receipt_json, created_at
+            FROM sandbox_receipts
+            WHERE session_id = ?
+            ORDER BY created_at DESC, receipt_id DESC
+            LIMIT ?
+        """
+        if conn is not None:
+            rows = conn.execute(sql, (session_id, limit)).fetchall()
+        else:
+            with self.read_connection() as rc:
+                rows = rc.execute(sql, (session_id, limit)).fetchall()
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            rec = json.loads(r["receipt_json"])
+            out.append(
+                {
+                    "receipt_id": str(r["receipt_id"]),
+                    "dispatch_id": str(r["dispatch_id"]),
+                    "command": rec.get("command", []),
+                    "exit_code": rec.get("exit_code"),
+                    "timed_out": bool(rec.get("timed_out", False)),
+                    "duration_ms": int(rec.get("duration_ms", 0)),
+                    "created_at": str(r["created_at"]),
+                }
+            )
+        return out
 
     def get_cache_stats(self) -> dict[str, int]:
         """Return read-only row counts across all 5 SQLite WAL ledger tables."""
