@@ -26,7 +26,7 @@ v0x "Build a deterministic CLI calculator"
 
 - **Zero LLM Provider SDKs**: Pure deterministic orchestration (`v0x/core/`), Tree-sitter 8-language AST engine (`python`, `typescript`, `javascript`, `go`, `rust`, `java`, `c`, `cpp` + `.v0x-adapters.yaml`), external `shell=False` sandboxes with 6-layer anti-fabrication verification, and stdlib `urllib` / local CLI drivers.
 - **Physical Safety Gates**: Session-isolated Git worktrees, full-repository 4D freeze closures, SQLite WAL anti-poisoning 4-tuple cache, OS-locked 3-set algebra `release-merge`, and zero-exemption privacy scanning.
-- **Self-Bootstrapped Audit**: Verified on V0x itself (`v1.0.0-bootstrapped`) with interactive architecture mindmap at `docs/bootstrap_audit/mindmap.html` and audit report at `docs/bootstrap_audit/bootstrap_audit_report.json`.
+- **Self-Bootstrapped Audit**: Verified end-to-end on V0x itself (including post-M8 autopilot, zero-SDK drivers, and global setup across all 34 modules) with interactive architecture mindmap at `docs/bootstrap_audit/mindmap.html` and audit report at `docs/bootstrap_audit/bootstrap_audit_report.json`.
 
 ## Development
 

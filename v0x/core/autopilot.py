@@ -17,6 +17,13 @@ from v0x.drivers.auto_driver import BaseSubAgentDriver, resolve_driver
 InteractivePromptFn = Callable[[str], str]
 
 
+def validate_max_steps(max_steps: int) -> int:
+    """Validate that autopilot step budget is strictly positive (> 0), raising ValueError otherwise."""
+    if max_steps <= 0:
+        raise ValueError(f"max_steps must be positive, got {max_steps}")
+    return max_steps
+
+
 def run_autopilot(
     project_root: Path,
     goal: str,
@@ -26,10 +33,11 @@ def run_autopilot(
     auto_approve: bool = True,
     interactive_prompt_fn: InteractivePromptFn | None = None,
     target_languages: list[str] | None = None,
-    max_steps: int = 120,
+    max_steps: int = 600,
     max_interactive_refinements: int = 2,
 ) -> AutopilotSummary:
     """Run end-to-end autonomous V0 -> V1 -> ... -> Vn convergence to COMPLETED."""
+    max_steps = validate_max_steps(max_steps)
     resolved_root = Path(project_root).resolve(strict=False)
     resolved_root.mkdir(parents=True, exist_ok=True)
     drv = driver if isinstance(driver, BaseSubAgentDriver) else resolve_driver(driver)

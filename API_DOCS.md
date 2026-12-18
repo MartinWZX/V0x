@@ -10,7 +10,9 @@
 - `v0x_submit_human_decision`: Submit `lock_v0`, `continue_refining`, `resume`, or `abort`.
 - `v0x_privacy_check_and_publish`: Run Hook 5 zero-exemption privacy gate and publish.
 
-## Observability APIs
+## Observability & Autopilot APIs
 
 - `CircuitBreaker.summary_dict() -> dict[str, int]`
 - `CacheLedger.get_cache_stats() -> dict[str, int]`
+- `validate_max_steps(max_steps: int) -> int`: Enforce strictly positive (`> 0`) autopilot step budget, raising `ValueError` otherwise.
+- `run_autopilot(project_root, goal, ..., max_steps=600) -> AutopilotSummary`: Execute deterministic V0-to-Vn convergence using zero-SDK pluggable drivers.
