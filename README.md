@@ -20,3 +20,9 @@ uv run pytest
 ## Privacy & Security
 
 All public documentation and examples strictly use placeholders such as `<HOME_DIR>`, `<PRIVATE_IP>`, and `<TOKEN>` rather than real host paths or credentials.
+
+## Self-Bootstrapped Observability
+
+- `CircuitBreaker.summary_dict()` exposes structured convergence health counters.
+- `CacheLedger.get_cache_stats()` provides read-only row counts across all 5 SQLite WAL tables.
+- Interactive architecture mindmap & audit report: `docs/bootstrap_audit/mindmap.html`.

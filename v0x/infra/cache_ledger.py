@@ -591,3 +591,13 @@ class CacheLedger:
             with self.read_connection() as rc:
                 rows = rc.execute(sql, (session_id,)).fetchall()
         return [DualDiffReport.model_validate_json(r["dual_diff_json"]) for r in rows]
+
+    def get_cache_stats(self) -> dict[str, int]:
+        """Return read-only row counts across all 5 SQLite WAL ledger tables."""
+        tables = ("sessions", "dispatches", "test_cache", "sandbox_receipts", "round_history")
+        counts: dict[str, int] = {}
+        with self.read_connection() as rc:
+            for tbl in tables:
+                row = rc.execute(f"SELECT COUNT(*) AS c FROM {tbl}").fetchone()
+                counts[tbl] = int(row["c"]) if row is not None else 0
+        return counts

@@ -210,5 +210,16 @@ class CircuitBreaker:
 
     def grant_resume_budget(self, extra_rounds: int = 3) -> None:
         """Reset stagnation counter and extend max_rounds when human resumes from pause."""
+        if extra_rounds <= 0:
+            raise ValueError("extra_rounds must be positive")
         self.state.stagnant_steps = 0
         self.state.max_rounds += extra_rounds
+
+    def summary_dict(self) -> dict[str, int]:
+        """Return structured observability metrics for circuit breaker health."""
+        return {
+            "max_rank_seen": max(0, self.state.max_rank_seen),
+            "stagnant_steps": self.state.stagnant_steps,
+            "max_rounds": self.state.max_rounds,
+            "seen_tree_hashes_count": len(self.state.seen_tree_hashes),
+        }
