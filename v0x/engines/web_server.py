@@ -113,11 +113,34 @@ def _compute_progress_percent(
     return max(base, rank_boost)
 
 
+def _published_audit_belongs_to_session(
+    project_root: Path,
+    audit_subdir: str,
+    sid: str,
+    cur_state: str,
+) -> bool:
+    """Return True iff docs/<audit_subdir> belongs to this COMPLETED session (prevents cross-session leakage)."""
+    if cur_state != SessionState.COMPLETED.value:
+        return False
+    idx_path = project_root / audit_subdir / "index.html"
+    if idx_path.is_file():
+        try:
+            text = idx_path.read_text(encoding="utf-8", errors="replace")
+            m = re.search(r'"session_id"\s*:\s*"([^"]+)"', text)
+            if m and m.group(1) != sid:
+                return False
+        except OSError:
+            pass
+    return True
+
+
 def _discover_layer1_iterations(
     project_root: Path,
     sid: str,
     mode: str,
     payload: dict[str, Any],
+    *,
+    include_published_audit: bool = False,
 ) -> list[dict[str, Any]]:
     audit_subdir = "docs/bootstrap_audit" if mode == "self_bootstrap" else "docs/v0x_audit"
     session_dir = project_root / ".v0x" / "sessions" / sid
@@ -166,7 +189,7 @@ def _discover_layer1_iterations(
                 draft_nums.add(int(match.group(1)))
 
     pub_draft_dir = project_root / audit_subdir / "draft_diffs"
-    if pub_draft_dir.is_dir():
+    if include_published_audit and pub_draft_dir.is_dir():
         for p in pub_draft_dir.glob("dual_diff_draft_*.html"):
             match = _DRAFT_NUM_RE.search(p.name)
             if match:
@@ -174,22 +197,19 @@ def _discover_layer1_iterations(
 
     for k in sorted(draft_nums):
         meta = meta_by_round.get(k, {})
-        diff_rel = _first_existing_rel(
-            project_root,
-            [
-                str(meta.get("session_relpath") or ""),
-                f".v0x/sessions/{sid}/dual_diff_draft_{k}.html",
-                f"{audit_subdir}/draft_diffs/dual_diff_draft_{k}.html",
-            ],
-        )
-        mm_rel = _first_existing_rel(
-            project_root,
-            [
-                str(meta.get("mindmap_relpath") or ""),
-                f".v0x/sessions/{sid}/mindmap_draft_{k}.html",
-                f"{audit_subdir}/draft_diffs/mindmap_draft_{k}.html",
-            ],
-        )
+        diff_candidates = [
+            str(meta.get("session_relpath") or ""),
+            f".v0x/sessions/{sid}/dual_diff_draft_{k}.html",
+        ]
+        mm_candidates = [
+            str(meta.get("mindmap_relpath") or ""),
+            f".v0x/sessions/{sid}/mindmap_draft_{k}.html",
+        ]
+        if include_published_audit:
+            diff_candidates.append(f"{audit_subdir}/draft_diffs/dual_diff_draft_{k}.html")
+            mm_candidates.append(f"{audit_subdir}/draft_diffs/mindmap_draft_{k}.html")
+        diff_rel = _first_existing_rel(project_root, diff_candidates)
+        mm_rel = _first_existing_rel(project_root, mm_candidates)
         score = meta.get("readiness_score")
         items.append(
             {
@@ -209,14 +229,13 @@ def _discover_layer1_iterations(
         )
 
     # 3) Locked PRD v0 Blueprint
-    v0_mm = _first_existing_rel(
-        project_root,
-        [
-            f"{audit_subdir}/v0_prd_mindmap.html",
-            str(payload.get("v0_mindmap_relpath") or ""),
-            f".v0x/sessions/{sid}/v0_prd_mindmap.html",
-        ],
-    )
+    v0_candidates = [
+        str(payload.get("v0_mindmap_relpath") or ""),
+        f".v0x/sessions/{sid}/v0_prd_mindmap.html",
+    ]
+    if include_published_audit:
+        v0_candidates.insert(0, f"{audit_subdir}/v0_prd_mindmap.html")
+    v0_mm = _first_existing_rel(project_root, v0_candidates)
     if v0_mm or payload.get("v0_prd"):
         items.append(
             {
@@ -243,6 +262,8 @@ def _discover_layer2_iterations(
     mode: str,
     payload: dict[str, Any],
     round_history: list[Any],
+    *,
+    include_published_audit: bool = False,
 ) -> tuple[list[dict[str, Any]], str | None, str | None, str | None]:
     audit_subdir = "docs/bootstrap_audit" if mode == "self_bootstrap" else "docs/v0x_audit"
     session_dir = project_root / ".v0x" / "sessions" / sid
@@ -267,7 +288,7 @@ def _discover_layer2_iterations(
                 round_nums.add(int(match.group(1)))
 
     pub_rounds_dir = project_root / audit_subdir / "code_rounds"
-    if pub_rounds_dir.is_dir():
+    if include_published_audit and pub_rounds_dir.is_dir():
         for p in pub_rounds_dir.glob("dual_diff_round_*.html"):
             match = _ROUND_NUM_RE.search(p.name)
             if match:
@@ -275,21 +296,16 @@ def _discover_layer2_iterations(
 
     for rnum in sorted(round_nums):
         rep = hist_by_round.get(rnum)
-        diff_rel = _first_existing_rel(
-            project_root,
-            [
-                f".v0x/sessions/{sid}/dual_diff_round_{rnum}.html",
-                f"{audit_subdir}/code_rounds/dual_diff_round_{rnum}.html",
-            ],
-        )
-        mm_rel = _first_existing_rel(
-            project_root,
-            [
-                str(round_mm_map.get(str(rnum)) or ""),
-                f".v0x/sessions/{sid}/mindmap_round_{rnum}.html",
-                f"{audit_subdir}/code_rounds/mindmap_round_{rnum}.html",
-            ],
-        )
+        diff_candidates = [f".v0x/sessions/{sid}/dual_diff_round_{rnum}.html"]
+        mm_candidates = [
+            str(round_mm_map.get(str(rnum)) or ""),
+            f".v0x/sessions/{sid}/mindmap_round_{rnum}.html",
+        ]
+        if include_published_audit:
+            diff_candidates.append(f"{audit_subdir}/code_rounds/dual_diff_round_{rnum}.html")
+            mm_candidates.append(f"{audit_subdir}/code_rounds/mindmap_round_{rnum}.html")
+        diff_rel = _first_existing_rel(project_root, diff_candidates)
+        mm_rel = _first_existing_rel(project_root, mm_candidates)
         stage_rank = int(rep.stage_rank) if rep is not None else 0
         is_conv = bool(rep.is_converged) if rep is not None else False
         fast_fail = bool(rep.fast_fail_triggered) if rep is not None else False
@@ -316,21 +332,14 @@ def _discover_layer2_iterations(
             }
         )
 
-    final_diff = _first_existing_rel(
-        project_root,
-        [
-            f"{audit_subdir}/code_rounds/dual_diff_vn_final.html",
-            f".v0x/sessions/{sid}/dual_diff_vn_final.html",
-        ],
-    )
-    final_mm = _first_existing_rel(
-        project_root,
-        [
-            str(payload.get("final_mindmap_relpath") or ""),
-            f"{audit_subdir}/mindmap.html",
-        ],
-    )
-    timeline_rel = _first_existing_rel(project_root, [f"{audit_subdir}/index.html"])
+    final_diff_candidates = [f".v0x/sessions/{sid}/dual_diff_vn_final.html"]
+    final_mm_candidates: list[str] = []
+    if include_published_audit:
+        final_diff_candidates.insert(0, f"{audit_subdir}/code_rounds/dual_diff_vn_final.html")
+        final_mm_candidates.extend([str(payload.get("final_mindmap_relpath") or ""), f"{audit_subdir}/mindmap.html"])
+    final_diff = _first_existing_rel(project_root, final_diff_candidates)
+    final_mm = _first_existing_rel(project_root, final_mm_candidates)
+    timeline_rel = _first_existing_rel(project_root, [f"{audit_subdir}/index.html"]) if include_published_audit else None
 
     if final_mm or final_diff:
         items.append(
@@ -443,9 +452,13 @@ def build_session_snapshot(project_root: Path, session_id: str | None = None) ->
         int(round_history[-1].stage_rank) if round_history else int(cb_raw.get("max_rank_seen", 0))
     )
 
-    layer1_items = _discover_layer1_iterations(resolved_root, sid, mode, payload)
+    audit_subdir = "docs/bootstrap_audit" if mode == "self_bootstrap" else "docs/v0x_audit"
+    include_pub = _published_audit_belongs_to_session(resolved_root, audit_subdir, sid, cur_state)
+    layer1_items = _discover_layer1_iterations(
+        resolved_root, sid, mode, payload, include_published_audit=include_pub
+    )
     layer2_items, final_mm, final_diff, timeline_rel = _discover_layer2_iterations(
-        resolved_root, sid, mode, payload, round_history
+        resolved_root, sid, mode, payload, round_history, include_published_audit=include_pub
     )
 
     # Pick latest mindmap & diff across both layers for auto-follow

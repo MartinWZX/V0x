@@ -224,6 +224,45 @@ def test_brownfield_baseline_mindmap_and_cli_ui_integration(tmp_path: Path) -> N
     assert "v0" in l1_ids
 
 
+def test_in_progress_new_session_does_not_leak_previous_completed_audit(tmp_path: Path) -> None:
+    proj = tmp_path / "rerun_iso"
+    proj.mkdir()
+
+    # 1. Run an initial completed session that publishes docs/v0x_audit/
+    first = run_autopilot(
+        proj,
+        "Build a deterministic integer calculator",
+        mode="auto",
+        driver=DeterministicMockDriver(inject_round1_bug=False, low_initial_readiness=False),
+        auto_approve=True,
+    )
+    assert first.converged is True
+
+    # 2. Start a second session that pauses at AWAITING_HUMAN_REFINEMENT (low_initial_readiness=True, auto_approve=True)
+    second = run_autopilot(
+        proj,
+        "Add division support to calculator",
+        mode="auto",
+        driver=DeterministicMockDriver(inject_round1_bug=False, low_initial_readiness=True),
+        auto_approve=True,
+    )
+    assert second.converged is False
+    assert second.session_id != first.session_id
+
+    # Default snapshot (session_id=None) MUST follow the newest session (`second`) without leaking `first`'s docs/v0x_audit
+    snap_new = build_session_snapshot(proj)
+    assert snap_new["session"]["session_id"] == second.session_id
+    assert snap_new["session"]["current_state"] == "AWAITING_HUMAN_REFINEMENT"
+    assert snap_new["session"]["layer2_iterations"] == []
+    assert snap_new["session"]["timeline_relpath"] is None
+
+    # Switching explicitly to `first` still shows its completed audit suite
+    snap_old = build_session_snapshot(proj, session_id=first.session_id)
+    assert snap_old["session"]["current_state"] == "COMPLETED"
+    assert snap_old["session"]["timeline_relpath"] == "docs/v0x_audit/index.html"
+    assert any(x["id"] == "final-vn" for x in snap_old["session"]["layer2_iterations"])
+
+
 def test_repo_privacy_scanner_passes_with_web_dashboard_and_i18n() -> None:
     repo_root = Path(__file__).resolve().parent.parent
     report = scan_repository_privacy(repo_root)
