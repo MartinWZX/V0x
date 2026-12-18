@@ -96,7 +96,21 @@ def test_real_two_round_convergence_and_smart_v0_gate_interactive(tmp_path: Path
     assert (r2_dir / f".v0x/sessions/{summary.session_id}/dual_diff_round_2.html").is_file()
     assert "return a + b" in (r2_dir / "calc.py").read_text(encoding="utf-8")
 
-    # 2. Smart V0 Gate interactive flow (readiness_score=70 -> asks user -> 1B -> 1A score=95 -> lock_v0 -> COMPLETED)
+    # 2. Strict 100% V0 Gate: hands-off auto_approve=True refuses to lock v0 at readiness_score=70 (<100)
+    blocked_dir = tmp_path / "blocked_below_100"
+    blocked_dir.mkdir()
+    blocked_summary = run_autopilot(
+        blocked_dir,
+        "Build calculator with incomplete requirements",
+        mode="auto",
+        driver=DeterministicMockDriver(low_initial_readiness=True),
+        auto_approve=True,
+    )
+    assert blocked_summary.converged is False
+    assert blocked_summary.final_state == SessionState.AWAITING_HUMAN_REFINEMENT
+    assert any("100% alignment required" in n for n in blocked_summary.notes)
+
+    # 3. Strict 100% V0 Gate interactive flow (readiness_score=70 -> asks user -> 1B -> 1A score=100 -> lock_v0 -> COMPLETED)
     iv_dir = tmp_path / "interactive_gate"
     iv_dir.mkdir()
     asked_questions: list[str] = []

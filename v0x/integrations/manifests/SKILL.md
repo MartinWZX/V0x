@@ -21,13 +21,13 @@ When the user asks to build a project from scratch or optimize/refactor an exist
    - Submit pure JSON via `v0x_submit_artifact(session_id, dispatch_id, artifact_json)`.
 2. When the state reaches `AWAITING_HUMAN_REFINEMENT`:
    - Inspect `readiness_score` and `blind_spots` reported in `human_decision_prompt`.
-   - **Smart V0 Gate**:
-     - If `readiness_score < 85` AND `blind_spots` is non-empty AND the user did NOT ask for hands-off autopilot (up to 2 refinement rounds): present 3–6 crisp multiple-choice boundary questions to the user. After receiving answers, call `v0x_submit_human_decision` with `action="continue_refining"` and `question_answers` (Agent 1B distills and loops back to Agent 1A for re-scoring).
-     - If `readiness_score >= 85` OR `blind_spots` is empty OR the user requested hands-off mode: immediately call `v0x_submit_human_decision` with `action="lock_v0"` to lock the golden `v0` baseline.
+   - **Strict 100% V0 Alignment Gate** (enforced physically by the state machine):
+     - If `readiness_score < 100` OR `blind_spots` is non-empty: **NEVER skip or auto-answer on the user's behalf**. Present the structured multiple-choice `blind_spots` questions clearly to the user, wait for their choices, then call `v0x_submit_human_decision` with `action="continue_refining"` and `question_answers` (Agent 1B distills and loops back to Agent 1A for re-scoring). Repeat until `readiness_score == 100` and `blind_spots` is empty.
+     - ONLY when `readiness_score == 100` AND `blind_spots` is empty: call `v0x_submit_human_decision` with `action="lock_v0"` to lock the golden `v0` baseline.
 
-## 3. Lower Half — Silent Autonomous Convergence (`V0 -> V1 -> V2 -> ... -> Vn -> COMPLETED`)
+## 3. Lower Half — 100% Code Baseline Autonomous Convergence (`V0 -> V1 -> V2 -> ... -> Vn -> COMPLETED`)
 
-Once `v0` is locked, **run silently without interrupting the user** until `current_state == "COMPLETED"` (or `PAUSED_FOR_HUMAN` if a circuit breaker triggers):
+Once `v0` is locked at 100%, **run silently without interrupting the user** until 100% structural, tiered-test (T1–T5), semantic/signature/boundary, and AST integrity convergence reaches `current_state == "COMPLETED"` (or `PAUSED_FOR_HUMAN` if a circuit breaker triggers):
 
 1. Loop over `next_dispatches` (or `v0x_next_dispatches(session_id)`):
    - Launch a clean subagent per packet respecting `write_mode`:

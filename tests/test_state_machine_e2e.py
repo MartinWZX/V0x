@@ -32,7 +32,7 @@ from v0x.core.schemas import (
     TestTier,
     TierTestReport,
 )
-from v0x.core.state_machine import V0xStateMachine
+from v0x.core.state_machine import StateMachineError, V0xStateMachine
 
 
 def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -157,6 +157,13 @@ def test_greenfield_full_two_round_convergence_1a_1b_1a_cli_atfile_and_tier_lock
     replay = sm.submit_artifact(sid, d_1a_1.dispatch_id, rev1.model_dump_json())
     assert replay.idempotent_replay is True and replay.accepted is True
 
+    # 100% PRD v0 gate: attempting lock_v0 while readiness_score=70 (<100) MUST fail with PRD_V0_NOT_100_ALIGNED!
+    try:
+        sm.submit_human_decision(sid, HumanDecisionPayload(action="lock_v0").model_dump_json())
+        raise AssertionError("Expected PRD_V0_NOT_100_ALIGNED when locking v0 at score 70")
+    except StateMachineError as exc:
+        assert exc.code == "PRD_V0_NOT_100_ALIGNED"
+
     # Test 1A -> 1B -> 1A refinement loop (Invariant #29)!
     dec_refine = HumanDecisionPayload(
         action="continue_refining",
@@ -177,7 +184,7 @@ def test_greenfield_full_two_round_convergence_1a_1b_1a_cli_atfile_and_tier_lock
     rev2 = ReviewOutput(
         decomposed_prd=_calc_prd(version_tag="draft-2", source_mode="greenfield"),
         blind_spots=[],
-        readiness_score=95,
+        readiness_score=100,
     )
     await2 = sm.submit_artifact(sid, d_1a_2.dispatch_id, rev2.model_dump_json())
     assert await2.current_state == SessionState.AWAITING_HUMAN_REFINEMENT
@@ -297,9 +304,15 @@ def test_greenfield_full_two_round_convergence_1a_1b_1a_cli_atfile_and_tier_lock
     assert r2_a5.current_state == SessionState.JUDGING_SEMANTICS
     assert (repo / f".v0x/sessions/{sid}/dual_diff_round_2.html").is_file()
 
-    # Agent 5 marks all expected pairs EQUIVALENT -> TESTING_T5_E2E
+    # Agent 5 marks all expected pairs EQUIVALENT (100% module + function semantics + signature_equivalence + boundaries)
     d_5 = r2_a5.next_dispatches[0]
     dm_5 = sm.ledger.get_session(sid)["payload"]["dispatch_meta"][d_5.dispatch_id]  # type: ignore[index]
+    expected_set = {(eid, asp) for eid, asp in dm_5["expected_pairs"]}
+    assert ("calc.py", "semantics") in expected_set
+    assert ("calc.py::add", "semantics") in expected_set
+    assert ("calc.py::add", "signature_equivalence") in expected_set
+    assert ("project::positive_boundary::0", "positive_boundary") in expected_set
+    assert ("project::negative_boundary::0", "negative_boundary") in expected_set
     j_batch = SemanticJudgmentBatch(
         round_num=2,
         chunk_id="chunk-0",

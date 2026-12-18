@@ -511,6 +511,9 @@ class ClarifyingQuestion(BaseModel):
     suggested_options: list[str] = Field(default_factory=list)
 
 
+V0_REQUIRED_READINESS_SCORE: int = 100
+
+
 class ReviewOutput(BaseModel):
     decomposed_prd: PRDSpec
     blind_spots: list[ClarifyingQuestion]
@@ -523,6 +526,10 @@ class ReviewOutput(BaseModel):
         qids = [q.question_id for q in self.blind_spots]
         if len(qids) != len(set(qids)):
             raise ValueError("ReviewOutput.blind_spots 包含重复的 question_id")
+        if self.readiness_score == V0_REQUIRED_READINESS_SCORE and self.blind_spots:
+            raise ValueError("ReviewOutput 存在未解 blind_spots 时 readiness_score 必须 < 100")
+        if self.readiness_score < V0_REQUIRED_READINESS_SCORE and not self.blind_spots:
+            raise ValueError("ReviewOutput.readiness_score < 100 时必须至少提出 1 个 blind_spots 追问以推进 100% 对齐")
         return self
 
 
@@ -593,6 +600,10 @@ class ReviewPatchOutput(BaseModel):
         qids = [q.question_id for q in self.blind_spots]
         if len(qids) != len(set(qids)):
             raise ValueError("ReviewPatchOutput.blind_spots 包含重复的 question_id")
+        if self.readiness_score == V0_REQUIRED_READINESS_SCORE and self.blind_spots:
+            raise ValueError("ReviewPatchOutput 存在未解 blind_spots 时 readiness_score 必须 < 100")
+        if self.readiness_score < V0_REQUIRED_READINESS_SCORE and not self.blind_spots:
+            raise ValueError("ReviewPatchOutput.readiness_score < 100 时必须至少提出 1 个 blind_spots 追问以推进 100% 对齐")
         return self
 
 

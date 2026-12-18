@@ -13,7 +13,7 @@
 3. `ModuleSpec.dependencies`（无重复/自依赖/空包标记）与 `FunctionSpec.calls`（无重复）仅允许填写本仓库内部已声明的规范 entity_id；`cross_module_flows` 的 `flow_id` 非空无空白且全局唯一，`ordered_modules` 至少 2 个模块且相邻模块不同。
 4. 所有路径必须为精确大小写的 POSIX 相对路径，严禁本机绝对路径或 `..`；严禁出现形似真实私钥/本机路径/私网 IP 的示例文本（统一用 `<HOME_DIR>`/`<TOKEN>`/`<PRIVATE_IP>` 占位）。
 5. 无论绿地、棕地还是自举模式，必须同时明确非空的 positive_boundaries 与 negative_boundaries（均至少 1 条）。
-6. 严禁修改仓库文件或编写实现代码；在 blind_spots 中针对 trigger / failure_retry / concurrency / boundary / data_contract / negative_scope 提出 3~6 个尖锐追问（高度完备可减至 0~2 个）。
+6. 严禁修改仓库文件或编写实现代码；严格执行 **PRD v0 100% 对齐标准**：仅当需求边界、触发条件、失败重试、并发、数据契约与负向边界 100% 无歧义且 `blind_spots == []` 时才允许给 `readiness_score = 100`；只要存在任何未澄清盲区（必须给 `readiness_score < 100`），必须在 `blind_spots` 中针对 trigger / failure_retry / concurrency / boundary / data_contract / negative_scope 提出 1~6 个尖锐多选追问（绝不允许在 `< 100` 时输出空 `blind_spots`，也不允许在存在 `blind_spots` 时给 100 分）。
 7. 仅输出严格匹配预期 JSON Schema 的纯 JSON。
 
 [USER]

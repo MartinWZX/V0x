@@ -61,6 +61,7 @@ from v0x.core.schemas import (
     SubAgentRole,
     TestTier,
     TierTestReport,
+    V0_REQUIRED_READINESS_SCORE,
     canonical_prd_sha256,
 )
 from v0x.engines.diff_engine import (
@@ -485,6 +486,8 @@ class V0xStateMachine:
                         and all(d.decision == "accept" for d in decision.diff_decisions)
                         and not decision.question_answers
                         and decision.confirm_lock_after_distill
+                        and int(payload.get("latest_readiness_score", 0)) == V0_REQUIRED_READINESS_SCORE
+                        and not payload.get("latest_blind_spots")
                     )
                     if all_accepted:
                         return self._lock_v0_and_start_build(tx=tx, row=row, payload=payload)
@@ -761,8 +764,12 @@ class V0xStateMachine:
         payload["proposed_prd"] = distilled.model_dump(mode="json")
         payload["target_languages"] = list(distilled.target_languages)
 
-        # Invariant #29: if lock_after_distill=True -> lock v0; else advance draft_round and loop back to Agent 1A!
-        if payload.get("lock_after_distill"):
+        # Invariant #29 + 100% V0 gate: only lock directly if already 100% aligned; otherwise loop back to Agent 1A!
+        if (
+            payload.get("lock_after_distill")
+            and int(payload.get("latest_readiness_score", 0)) == V0_REQUIRED_READINESS_SCORE
+            and not payload.get("latest_blind_spots")
+        ):
             payload["lock_after_distill"] = False
             self.ledger.update_dispatch_status(
                 packet.dispatch_id,
@@ -810,6 +817,16 @@ class V0xStateMachine:
         base_target_sha = row["base_target_sha"]
         target_branch = row["target_branch"]
         state_seq = int(row["state_seq"])
+
+        latest_score = int(payload.get("latest_readiness_score", 0))
+        latest_blind_spots = payload.get("latest_blind_spots") or []
+        if latest_score != V0_REQUIRED_READINESS_SCORE or latest_blind_spots:
+            raise StateMachineError(
+                "PRD_V0_NOT_100_ALIGNED",
+                f"Cannot lock v0 until readiness_score == {V0_REQUIRED_READINESS_SCORE}/100 with 0 blind spots "
+                f"(got {latest_score}/100, blind_spots={len(latest_blind_spots)}). "
+                "Submit continue_refining with question_answers until Agent 1A confirms 100% alignment.",
+            )
 
         cand_dict = payload.get("proposed_prd") or payload.get("current_clean_prd")
         if not cand_dict:
@@ -2448,6 +2465,14 @@ class V0xStateMachine:
         expected_pairs: list[list[str]] = []
         for mod in v0_prd.modules:
             expected_pairs.append([mod.entity_id, "semantics"])
+            for tc in mod.types:
+                expected_pairs.append([tc.entity_id, "semantics"])
+                for method in tc.methods:
+                    expected_pairs.append([method.entity_id, "semantics"])
+                    expected_pairs.append([method.entity_id, "signature_equivalence"])
+            for fn in mod.functions:
+                expected_pairs.append([fn.entity_id, "semantics"])
+                expected_pairs.append([fn.entity_id, "signature_equivalence"])
         for i in range(len(v0_prd.boundaries.positive_boundaries)):
             expected_pairs.append([f"project::positive_boundary::{i}", "positive_boundary"])
         for i in range(len(v0_prd.boundaries.negative_boundaries)):

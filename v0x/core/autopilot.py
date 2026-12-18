@@ -10,6 +10,7 @@ from v0x.core.schemas import (
     AutopilotSummary,
     HumanDecisionPayload,
     SessionState,
+    V0_REQUIRED_READINESS_SCORE,
 )
 from v0x.core.state_machine import V0xStateMachine
 from v0x.drivers.auto_driver import BaseSubAgentDriver, resolve_driver
@@ -34,7 +35,7 @@ def run_autopilot(
     interactive_prompt_fn: InteractivePromptFn | None = None,
     target_languages: list[str] | None = None,
     max_steps: int = 600,
-    max_interactive_refinements: int = 2,
+    max_interactive_refinements: int = 5,
 ) -> AutopilotSummary:
     """Run end-to-end autonomous V0 -> V1 -> ... -> Vn convergence to COMPLETED."""
     max_steps = validate_max_steps(max_steps)
@@ -66,34 +67,38 @@ def run_autopilot(
         if cur_state == SessionState.AWAITING_HUMAN_REFINEMENT:
             sess_row = sm.ledger.get_session(sid)
             payload = sess_row["payload"] if sess_row else {}
-            score = int(payload.get("latest_readiness_score", 100))
+            score = int(payload.get("latest_readiness_score", 0))
             blind_spots = payload.get("latest_blind_spots", [])
 
-            # Smart V0 Gate (Invariant #31):
-            # Pause for user clarification ONLY when interactive, score < 85, blind_spots non-empty, and < 2 rounds
-            if (
-                not auto_approve
-                and interactive_prompt_fn is not None
-                and score < 85
-                and blind_spots
-                and refinement_prompts < max_interactive_refinements
-            ):
-                refinement_prompts += 1
-                answers: dict[str, str] = {}
-                for q in blind_spots[:6]:
-                    qid = str(q["question_id"])
-                    opts = q.get("suggested_options", [])
-                    prompt_msg = f"[{qid}] {q['question']}" + (f" Options: {opts}" if opts else "")
-                    answers[qid] = interactive_prompt_fn(prompt_msg)
-                dec = HumanDecisionPayload(
-                    action="continue_refining",
-                    expected_state_seq=status.state_seq,
-                    question_answers=answers,
-                    confirm_lock_after_distill=False,
+            # Strict 100% V0 Alignment Gate: NEVER lock v0 unless score == 100 AND blind_spots == []
+            if score < V0_REQUIRED_READINESS_SCORE or blind_spots:
+                if (
+                    not auto_approve
+                    and interactive_prompt_fn is not None
+                    and blind_spots
+                    and refinement_prompts < max_interactive_refinements
+                ):
+                    refinement_prompts += 1
+                    answers: dict[str, str] = {}
+                    for q in blind_spots[:6]:
+                        qid = str(q["question_id"])
+                        opts = q.get("suggested_options", [])
+                        prompt_msg = f"[{qid}] {q['question']}" + (f" Options: {opts}" if opts else "")
+                        answers[qid] = interactive_prompt_fn(prompt_msg)
+                    dec = HumanDecisionPayload(
+                        action="continue_refining",
+                        expected_state_seq=status.state_seq,
+                        question_answers=answers,
+                        confirm_lock_after_distill=False,
+                    )
+                    res = sm.submit_human_decision(sid, dec.model_dump_json())
+                    steps += 1
+                    continue
+                notes.append(
+                    f"Stopped at AWAITING_HUMAN_REFINEMENT: PRD v0 alignment is {score}/100 with "
+                    f"{len(blind_spots)} unresolved blind spot(s); 100% alignment required before lock_v0."
                 )
-                res = sm.submit_human_decision(sid, dec.model_dump_json())
-                steps += 1
-                continue
+                break
 
             dec_lock = HumanDecisionPayload(
                 action="lock_v0",

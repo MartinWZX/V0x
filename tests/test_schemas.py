@@ -413,3 +413,38 @@ def test_version_fallback_without_dist_info(monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setattr(metadata, "version", _raise)
     assert v0x._resolve_version() == "0.0.1"
 
+
+def test_review_outputs_enforce_100_percent_readiness_biconditional() -> None:
+    from v0x.core.schemas import ClarifyingQuestion, ReviewOutput, ReviewPatchOutput
+
+    q = ClarifyingQuestion(
+        question_id="q1",
+        category="boundary",
+        question="Define edge behavior?",
+        why_it_matters="Removes ambiguity",
+        suggested_options=["A", "B"],
+    )
+    prd = _sample_prd()
+    patch = PRDPatchProposal(
+        base_prd_sha256="a" * 64,
+        target_version_tag="draft-1",
+        target_source_mode="greenfield",
+    )
+
+    # 100% with zero blind spots -> valid
+    assert ReviewOutput(decomposed_prd=prd, blind_spots=[], readiness_score=100).readiness_score == 100
+    assert ReviewPatchOutput(prd_patch=patch, blind_spots=[], readiness_score=100).readiness_score == 100
+
+    # 100% with remaining blind spots -> rejected
+    with pytest.raises(ValidationError, match="100"):
+        ReviewOutput(decomposed_prd=prd, blind_spots=[q], readiness_score=100)
+    with pytest.raises(ValidationError, match="100"):
+        ReviewPatchOutput(prd_patch=patch, blind_spots=[q], readiness_score=100)
+
+    # < 100% with empty blind spots -> rejected
+    with pytest.raises(ValidationError, match="100"):
+        ReviewOutput(decomposed_prd=prd, blind_spots=[], readiness_score=95)
+    with pytest.raises(ValidationError, match="100"):
+        ReviewPatchOutput(prd_patch=patch, blind_spots=[], readiness_score=95)
+
+

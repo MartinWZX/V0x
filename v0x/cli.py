@@ -115,7 +115,11 @@ def run_cmd(
     goal: str = typer.Argument(..., help="Natural-language requirement or optimization goal."),
     mode: str = typer.Option("auto", "--mode", help="Execution mode: auto|greenfield|brownfield|self_bootstrap."),
     driver: str = typer.Option("auto", "--driver", help="Sub-agent driver: auto|http|claude-cli|codex-cli|mock."),
-    auto: bool = typer.Option(True, "--auto/--interactive", help="Hands-off autopilot vs Smart V0 Gate prompts."),
+    auto: bool = typer.Option(
+        False,
+        "--auto/--interactive",
+        help="Interactive 100% PRD v0 refinement prompts (default) vs hands-off mode (still requires 100% v0).",
+    ),
     target_languages: Optional[str] = typer.Option(
         None, "--target-languages", help="Comma-separated canonical lowercase languages."
     ),

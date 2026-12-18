@@ -462,7 +462,7 @@ class DeterministicMockDriver(BaseSubAgentDriver):
                     )
                 ]
             else:
-                score = 95
+                score = 100
                 blind_spots = []
             return ReviewOutput(decomposed_prd=prd, blind_spots=blind_spots, readiness_score=score).model_dump_json()
 
