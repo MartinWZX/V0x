@@ -132,7 +132,7 @@ def _resolve_test_command(
             cmd.append("--offline")
             if (repo_root / ".venv").is_dir():
                 cmd.append("--no-sync")
-        cmd.extend(["pytest", "-q", "-o", f"cache_dir={pytest_cache_dir}"])
+        cmd.extend(["pytest", "-q", "-o", "addopts=", "-o", f"cache_dir={pytest_cache_dir}"])
         return cmd
 
     if (repo_root / "package.json").is_file():
