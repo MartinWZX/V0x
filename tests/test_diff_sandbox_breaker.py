@@ -364,3 +364,7 @@ def test_dual_signal_monotonic_circuit_breaker() -> None:
     # Resume budget clears stagnation and adds +3 rounds
     cb.grant_resume_budget(3)
     assert cb.state.stagnant_steps == 0 and cb.state.max_rounds == 9
+    assert cb.summary_dict()["max_rounds"] == 9
+    assert cb.summary_dict()["stagnant_steps"] == 0
+    with pytest.raises(ValueError, match="extra_rounds must be positive"):
+        cb.grant_resume_budget(0)

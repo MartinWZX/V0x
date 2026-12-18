@@ -317,6 +317,8 @@ def test_sqlite_wal_cache_ledger_and_anti_poisoning(tmp_path: Path) -> None:
     ledger.upsert_round_history("s1", dd.model_copy(update={"stage_rank": 6}))
     hist = ledger.list_round_history("s1")
     assert len(hist) == 1 and hist[0].stage_rank == 6
+    stats = ledger.get_cache_stats()
+    assert stats["sessions"] == 1 and stats["test_cache"] == 1 and stats["round_history"] == 1
 
 
 def test_hook2_slicing_and_inlining(tmp_path: Path) -> None:
