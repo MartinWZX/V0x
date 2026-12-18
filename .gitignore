@@ -1,0 +1,32 @@
+# V0x runtime & local state
+.v0x/
+.mcp.local.json
+
+# Python / uv environments & build outputs
+.venv/
+dist/
+build/
+*.egg-info/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Local secrets & databases
+.env
+.env.*
+!.env.example
+!.env.sample
+!.env.template
+*.db
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+
+# OS / editor noise
+.DS_Store
+Thumbs.db

@@ -1,0 +1,58 @@
+[build-system]
+requires = ["hatchling>=1.25.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "v0x"
+version = "0.0.1"
+description = "Universal, language-agnostic, zero-LLM-SDK deterministic AI engineering harness and MCP/Skill/CLI workflow."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.11"
+authors = [
+    { name = "V0x Maintainers" },
+]
+keywords = ["ai-coding", "deterministic", "mcp", "tree-sitter", "ast", "engineering-harness"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Software Development :: Quality Assurance",
+]
+dependencies = [
+    "pydantic>=2.7",
+    "typer>=0.12",
+    "mcp>=1.2,<3",
+    "jinja2>=3.1",
+    "pyyaml>=6.0",
+    "tree-sitter>=0.23,<0.26",
+    "tree-sitter-python>=0.23,<0.26",
+    "tree-sitter-typescript>=0.23,<0.26",
+    "tree-sitter-javascript>=0.23,<0.26",
+    "tree-sitter-go>=0.23,<0.26",
+    "tree-sitter-rust>=0.23,<0.26",
+    "tree-sitter-java>=0.23,<0.26",
+    "tree-sitter-c>=0.23,<0.26",
+    "tree-sitter-cpp>=0.23,<0.26",
+]
+
+[project.scripts]
+v0x = "v0x.cli:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+]
+
+[tool.hatch.build]
+include = ["v0x/**"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["v0x"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
