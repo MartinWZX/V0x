@@ -1,22 +1,70 @@
-"""CLI entry point for V0x (expanded progressively across milestones)."""
+"""V0x CLI entry point supporting 10 core protocol/ops commands (expanded to 12 in M8)."""
 
 from __future__ import annotations
 
 import json
 from pathlib import Path
 import sys
-from typing import Optional
+from typing import Any, Optional
 
 import typer
 
 from v0x import __version__
+from v0x.core.protocol_broker import ProtocolBrokerError
+from v0x.core.state_machine import StateMachineError, V0xStateMachine
+from v0x.engines.test_runner import SandboxError
 from v0x.infra.git_publisher import PublishError, publish_milestone
+from v0x.infra.worktree_manager import WorktreeError
+from v0x.integrations.mcp_server import run_mcp_stdio
+from v0x.integrations.skill_installer import (
+    LauncherMode,
+    SkillInstallError,
+    TargetClient,
+    install_skill,
+    uninstall_skill,
+)
 
 app = typer.Typer(
     name="v0x",
     help="V0x — From rock-solid v0 to verified convergence across any language.",
     no_args_is_help=True,
 )
+
+
+def load_json_option(raw: str) -> str:
+    """Resolve structured JSON option from inline string, `@<file>`, or `-` (stdin)."""
+    if raw == "-":
+        return sys.stdin.read()
+    if raw.startswith("@"):
+        file_path = Path(raw[1:])
+        if not file_path.is_file():
+            raise typer.BadParameter(f"JSON payload file not found: {file_path}")
+        return file_path.read_text(encoding="utf-8")
+    return raw
+
+
+def _emit(payload: Any, *, json_output: bool) -> None:
+    if hasattr(payload, "model_dump"):
+        data = payload.model_dump(mode="json")
+    elif isinstance(payload, list) and all(hasattr(x, "model_dump") for x in payload):
+        data = [x.model_dump(mode="json") for x in payload]
+    else:
+        data = payload
+    if json_output:
+        typer.echo(json.dumps(data, ensure_ascii=False))
+    else:
+        typer.echo(json.dumps(data, indent=2, ensure_ascii=False))
+
+
+def _emit_error(code: str, message: str, *, json_output: bool, extra: dict[str, Any] | None = None) -> None:
+    if json_output:
+        body: dict[str, Any] = {"ok": False, "code": code, "message": message}
+        if extra:
+            body.update(extra)
+        typer.echo(json.dumps(body, ensure_ascii=False))
+    else:
+        typer.echo(f"Error [{code}]: {message}", err=True)
+    raise typer.Exit(code=1)
 
 
 def _version_callback(value: bool) -> None:
@@ -36,6 +84,146 @@ def _root_callback(
     ),
 ) -> None:
     """V0x CLI root callback."""
+
+
+@app.command("status")
+def status_cmd(
+    session_id: Optional[str] = typer.Option(None, "--session-id", help="Session ID (defaults to latest)."),
+    project_root: Path = typer.Option(Path("."), "--project-root", help="Target project root directory."),
+    json_output: bool = typer.Option(False, "--json", help="Emit JSON output to stdout."),
+) -> None:
+    """Show read-only status summary for the latest or specified V0x session."""
+    try:
+        sm = V0xStateMachine(project_root)
+        res = sm.get_session_status(session_id=session_id)
+    except StateMachineError as exc:
+        _emit_error(exc.code, exc.message, json_output=json_output)
+        return
+    _emit(res, json_output=json_output)
+
+
+@app.command("init", hidden=True)
+def init_cmd(
+    goal: str = typer.Option(..., "--goal", help="Raw user goal or brownfield change request."),
+    mode: str = typer.Option("auto", "--mode", help="Session mode: auto|greenfield|brownfield|self_bootstrap."),
+    target_languages: Optional[str] = typer.Option(
+        None, "--target-languages", help="Comma-separated canonical lowercase languages."
+    ),
+    project_root: Path = typer.Option(Path("."), "--project-root", help="Target Git repository root."),
+    json_output: bool = typer.Option(False, "--json", help="Emit JSON output to stdout."),
+) -> None:
+    """Initialize a new V0x protocol session inside an existing Git repository."""
+    langs = [x.strip().lower() for x in target_languages.split(",") if x.strip()] if target_languages else None
+    try:
+        sm = V0xStateMachine(project_root)
+        res = sm.init_session(
+            mode=mode,
+            raw_goal_or_change_request=goal,
+            target_languages=langs,
+            allow_auto_git_init=False,
+        )
+    except (StateMachineError, WorktreeError) as exc:
+        _emit_error(exc.code, exc.message, json_output=json_output)
+        return
+    _emit(res, json_output=json_output)
+
+
+@app.command("next", hidden=True)
+def next_cmd(
+    session_id: str = typer.Option(..., "--session-id", help="Session ID."),
+    project_root: Path = typer.Option(Path("."), "--project-root", help="Target project root."),
+    json_output: bool = typer.Option(False, "--json", help="Emit JSON output to stdout."),
+) -> None:
+    """List pending cold-start SubAgentDispatchPackets for a session."""
+    try:
+        sm = V0xStateMachine(project_root)
+        packets = sm.get_next_dispatches(session_id)
+    except StateMachineError as exc:
+        _emit_error(exc.code, exc.message, json_output=json_output)
+        return
+    _emit(packets, json_output=json_output)
+
+
+@app.command("submit", hidden=True)
+def submit_cmd(
+    session_id: str = typer.Option(..., "--session-id", help="Session ID."),
+    dispatch_id: str = typer.Option(..., "--dispatch-id", help="Dispatch ID."),
+    artifact_json: str = typer.Option(
+        ..., "--artifact-json", help="JSON string, @<file> path, or '-' for stdin."
+    ),
+    project_root: Path = typer.Option(Path("."), "--project-root", help="Target project root."),
+    json_output: bool = typer.Option(False, "--json", help="Emit JSON output to stdout."),
+) -> None:
+    """Submit a sub-agent JSON artifact (supports inline JSON, @<file>, or '-' stdin)."""
+    payload_str = load_json_option(artifact_json)
+    try:
+        sm = V0xStateMachine(project_root)
+        res = sm.submit_artifact(session_id, dispatch_id, payload_str)
+    except (StateMachineError, ProtocolBrokerError, WorktreeError) as exc:
+        _emit_error(exc.code, exc.message, json_output=json_output)
+        return
+    _emit(res, json_output=json_output)
+
+
+@app.command("sandbox", hidden=True)
+def sandbox_cmd(
+    session_id: str = typer.Option(..., "--session-id", help="Session ID."),
+    dispatch_id: str = typer.Option(..., "--dispatch-id", help="Active AGENT_3 dispatch ID."),
+    command: str = typer.Option(..., "--command", help="Verification command (shell=False)."),
+    ephemeral_files: Optional[str] = typer.Option(
+        None, "--ephemeral-files", help="Optional JSON map, @<file>, or '-' stdin of ephemeral test files."
+    ),
+    build_command: Optional[str] = typer.Option(None, "--build-command", help="Optional build command (shell=False)."),
+    timeout_sec: int = typer.Option(60, "--timeout-sec", help="Timeout in seconds."),
+    project_root: Path = typer.Option(Path("."), "--project-root", help="Target project root."),
+    json_output: bool = typer.Option(False, "--json", help="Emit JSON output to stdout."),
+) -> None:
+    """Execute an isolated external sandbox verification command and emit an unforgeable receipt."""
+    eph_dict: dict[str, str] | None = None
+    if ephemeral_files is not None:
+        raw_eph = load_json_option(ephemeral_files)
+        try:
+            loaded = json.loads(raw_eph)
+            if not isinstance(loaded, dict):
+                raise ValueError("ephemeral_files JSON must be an object mapping relpath -> content")
+            eph_dict = {str(k): str(v) for k, v in loaded.items()}
+        except Exception as exc:
+            _emit_error("INVALID_EPHEMERAL_FILES_JSON", str(exc), json_output=json_output)
+            return
+    try:
+        sm = V0xStateMachine(project_root)
+        rcpt = sm.run_sandbox_command(
+            session_id=session_id,
+            dispatch_id=dispatch_id,
+            command=command,
+            ephemeral_test_files=eph_dict,
+            build_command=build_command,
+            timeout_sec=timeout_sec,
+        )
+    except (StateMachineError, ProtocolBrokerError, SandboxError) as exc:
+        _emit_error(exc.code, exc.message, json_output=json_output)
+        return
+    _emit(rcpt, json_output=json_output)
+
+
+@app.command("decide", hidden=True)
+def decide_cmd(
+    session_id: str = typer.Option(..., "--session-id", help="Session ID."),
+    decision_json: str = typer.Option(
+        ..., "--decision-json", help="HumanDecisionPayload JSON string, @<file>, or '-' stdin."
+    ),
+    project_root: Path = typer.Option(Path("."), "--project-root", help="Target project root."),
+    json_output: bool = typer.Option(False, "--json", help="Emit JSON output to stdout."),
+) -> None:
+    """Submit a HumanDecisionPayload (`lock_v0`, `continue_refining`, `resume`, `abort`)."""
+    raw_dec = load_json_option(decision_json)
+    try:
+        sm = V0xStateMachine(project_root)
+        res = sm.submit_human_decision(session_id, raw_dec)
+    except (StateMachineError, WorktreeError) as exc:
+        _emit_error(exc.code, exc.message, json_output=json_output)
+        return
+    _emit(res, json_output=json_output)
 
 
 @app.command("publish", hidden=True)
@@ -61,19 +249,51 @@ def publish_cmd(
             dry_run=dry_run,
         )
     except PublishError as exc:
-        if json_output:
-            payload = {"ok": False, "code": exc.code, "message": exc.message}
-            if exc.report is not None:
-                payload["report"] = exc.report.model_dump(mode="json")
-            typer.echo(json.dumps(payload, ensure_ascii=False))
-        else:
-            typer.echo(f"Error [{exc.code}]: {exc.message}", err=True)
-        raise typer.Exit(code=1) from exc
+        extra = {"report": exc.report.model_dump(mode="json")} if exc.report is not None else None
+        _emit_error(exc.code, exc.message, json_output=json_output, extra=extra)
+        return
+    _emit(result, json_output=json_output)
 
-    if json_output:
-        typer.echo(json.dumps(result.model_dump(mode="json"), ensure_ascii=False))
-    else:
-        typer.echo(result.model_dump_json(indent=2))
+
+@app.command("install-skill", hidden=True)
+def install_skill_cmd(
+    target: str = typer.Option("all", "--target", help="Target client: claude|cursor|codex|all."),
+    launcher: str = typer.Option("uv", "--launcher", help="MCP launcher command: uv|v0x."),
+    project_root: Path = typer.Option(Path("."), "--project-root", help="Target project root."),
+    json_output: bool = typer.Option(False, "--json", help="Emit JSON output to stdout."),
+) -> None:
+    """Install V0x MCP config and Agent Skill manifests non-destructively into a project."""
+    try:
+        touched = install_skill(
+            project_root,
+            target=target,  # type: ignore[arg-type]
+            launcher=launcher,  # type: ignore[arg-type]
+        )
+    except SkillInstallError as exc:
+        _emit_error(exc.code, exc.message, json_output=json_output)
+        return
+    _emit({"ok": True, "installed_files": touched}, json_output=json_output)
+
+
+@app.command("uninstall-skill", hidden=True)
+def uninstall_skill_cmd(
+    target: str = typer.Option("all", "--target", help="Target client: claude|cursor|codex|all."),
+    project_root: Path = typer.Option(Path("."), "--project-root", help="Target project root."),
+    json_output: bool = typer.Option(False, "--json", help="Emit JSON output to stdout."),
+) -> None:
+    """Remove V0x MCP config and Skill blocks cleanly without affecting unrelated settings."""
+    try:
+        removed = uninstall_skill(project_root, target=target)  # type: ignore[arg-type]
+    except SkillInstallError as exc:
+        _emit_error(exc.code, exc.message, json_output=json_output)
+        return
+    _emit({"ok": True, "removed": removed}, json_output=json_output)
+
+
+@app.command("mcp-serve", hidden=True)
+def mcp_serve_cmd() -> None:
+    """Run the V0x MCP Server over stdio transport."""
+    run_mcp_stdio()
 
 
 def main() -> None:

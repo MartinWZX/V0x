@@ -193,7 +193,7 @@ def validate_semantic_judgment_batch(
     if batch.chunk_id != expected_chunk_id:
         errors.append(f"CHUNK_ID_MISMATCH: expected {expected_chunk_id!r}, got {batch.chunk_id!r}")
     actual_pairs = {(j.entity_id, j.aspect) for j in batch.judgments}
-    expected_set = set(expected_pairs)
+    expected_set = {(str(p[0]), str(p[1])) for p in expected_pairs}
     missing = sorted(expected_set - actual_pairs)
     extra = sorted(actual_pairs - expected_set)
     if missing:
