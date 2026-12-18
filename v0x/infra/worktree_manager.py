@@ -533,25 +533,6 @@ def _run_merge_regression_tests(
         merge_venv = tmp_dir / "merge_venv"
         pytest_cache = tmp_dir / "pytest_cache"
 
-        if regression_test_command is not None:
-            cmd = list(regression_test_command)
-        elif (merge_wt / "pyproject.toml").is_file():
-            cmd = ["uv", "run"]
-            if (merge_wt / "uv.lock").is_file():
-                cmd.append("--frozen")
-            cmd.append("--no-install-project")
-            if os.environ.get("UV_OFFLINE") == "1":
-                cmd.append("--offline")
-            cmd.extend(["pytest", "-q", "-o", "addopts=", "-o", f"cache_dir={pytest_cache}"])
-        elif (merge_wt / "package.json").is_file():
-            cmd = ["npm", "test"]
-        elif (merge_wt / "go.mod").is_file():
-            cmd = ["go", "test", "./..."]
-        elif (merge_wt / "Cargo.toml").is_file():
-            cmd = ["cargo", "test"]
-        else:
-            return True, ""
-
         env = os.environ.copy()
         env.pop("VIRTUAL_ENV", None)
         env["UV_PROJECT_ENVIRONMENT"] = str(merge_venv)
@@ -563,6 +544,46 @@ def _run_merge_regression_tests(
         env["TMPDIR"] = tmp_str
         env["TEMP"] = tmp_str
         env["TMP"] = tmp_str
+
+        if regression_test_command is not None:
+            cmd = list(regression_test_command)
+        elif (merge_wt / "pyproject.toml").is_file():
+            sync_cmd = ["uv", "sync", "--no-install-project"]
+            if (merge_wt / "uv.lock").is_file():
+                sync_cmd.append("--frozen")
+            if os.environ.get("UV_OFFLINE") == "1":
+                sync_cmd.append("--offline")
+            sync_proc = subprocess.run(
+                sync_cmd,
+                cwd=str(merge_wt),
+                env=env,
+                shell=False,
+                capture_output=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+            )
+            if sync_proc.returncode != 0:
+                return False, (sync_proc.stdout + "\n" + sync_proc.stderr).strip()[-2000:]
+            venv_python = merge_venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+            cmd = [
+                str(venv_python),
+                "-m",
+                "pytest",
+                "-q",
+                "-o",
+                "addopts=",
+                "-o",
+                f"cache_dir={pytest_cache}",
+            ]
+        elif (merge_wt / "package.json").is_file():
+            cmd = ["npm", "test"]
+        elif (merge_wt / "go.mod").is_file():
+            cmd = ["go", "test", "./..."]
+        elif (merge_wt / "Cargo.toml").is_file():
+            cmd = ["cargo", "test"]
+        else:
+            return True, ""
 
         proc = subprocess.run(
             cmd,

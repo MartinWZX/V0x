@@ -647,7 +647,16 @@ class PythonAdapter(TreeSitterAdapter):
                     check=False,
                 )
                 if exp.returncode == 0 and reqs_file.is_file():
-                    pip_cmd = ["uv", "pip", "install", "--python", str(venv_python), "-r", str(reqs_file)]
+                    pip_cmd = [
+                        "uv",
+                        "pip",
+                        "install",
+                        "--python",
+                        str(venv_python),
+                        "--no-deps",
+                        "-r",
+                        str(reqs_file),
+                    ]
                     if os.environ.get("UV_OFFLINE") == "1":
                         pip_cmd.append("--offline")
                     subprocess.run(
