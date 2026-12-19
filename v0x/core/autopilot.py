@@ -27,7 +27,7 @@ def validate_max_steps(max_steps: int) -> int:
 
 def run_autopilot(
     project_root: Path,
-    goal: str,
+    goal: str | None = None,
     *,
     mode: str = "auto",
     driver: BaseSubAgentDriver | str = "auto",

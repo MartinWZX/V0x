@@ -237,18 +237,35 @@ class V0xStateMachine:
         self,
         *,
         mode: str = "auto",
-        raw_goal_or_change_request: str,
+        raw_goal_or_change_request: str | None = None,
         target_languages: list[str] | None = None,
         allow_auto_git_init: bool = True,
     ) -> ArtifactSubmissionResult:
-        """Initialize a V0x session with auto greenfield/brownfield detection and non-Git bootstrap."""
-        if not raw_goal_or_change_request or not raw_goal_or_change_request.strip():
-            raise StateMachineError("EMPTY_GOAL", "raw_goal_or_change_request must not be blank.")
+        """Initialize a V0x session: Mode 1 (prompt -> greenfield) vs Mode 2 (no prompt -> brownfield)."""
+        clean_goal = (raw_goal_or_change_request or "").strip()
 
         resolved_mode: Literal["greenfield", "brownfield", "self_bootstrap"]
         if mode == "auto":
-            resolved_mode = detect_project_mode(self.project_root, registry=self.registry)
-        elif mode in ("greenfield", "brownfield", "self_bootstrap"):
+            if clean_goal:
+                resolved_mode = "greenfield"
+            else:
+                if detect_project_mode(self.project_root, registry=self.registry) != "brownfield":
+                    raise StateMachineError(
+                        "EMPTY_GOAL",
+                        "No prompt provided and no supported source code found in target directory. "
+                        "Provide a goal for Mode 1 (greenfield), or run in an existing codebase for Mode 2 (brownfield).",
+                    )
+                resolved_mode = "brownfield"
+        elif mode == "greenfield":
+            if not clean_goal:
+                raise StateMachineError("EMPTY_GOAL", "Greenfield mode requires a non-empty prompt/goal.")
+            resolved_mode = "greenfield"
+        elif mode in ("brownfield", "self_bootstrap"):
+            if detect_project_mode(self.project_root, registry=self.registry) != "brownfield":
+                raise StateMachineError(
+                    "EMPTY_BROWNFIELD_REPO",
+                    f"No supported source files found in {self.project_root.name!r} for {mode} mode.",
+                )
             resolved_mode = mode  # type: ignore[assignment]
         else:
             raise StateMachineError("INVALID_MODE", f"Unsupported session mode: {mode!r}")
@@ -259,9 +276,12 @@ class V0xStateMachine:
                     "NOT_A_GIT_REPO",
                     "Target directory is not a Git repository (use `v0x run` or `git init -b main`).",
                 )
+            has_existing_files = self.project_root.exists() and any(
+                p.name not in (".git", ".v0x") for p in self.project_root.iterdir()
+            )
             bootstrap_non_git_directory(
                 self.project_root,
-                is_brownfield=(resolved_mode != "greenfield"),
+                is_brownfield=(resolved_mode != "greenfield" or has_existing_files),
             )
 
         target_branch, base_target_sha = ensure_repo_ready_for_session(self.project_root, resolved_mode)
@@ -269,7 +289,7 @@ class V0xStateMachine:
         self._session_dir(sid)
 
         payload: dict[str, Any] = {
-            "raw_goal": raw_goal_or_change_request.strip(),
+            "raw_goal": clean_goal,
             "target_languages": [lang.lower() for lang in (target_languages or ["python"])],
             "draft_round": 1,
             "baseline_prd": None,
@@ -656,12 +676,22 @@ class V0xStateMachine:
         if base_mm_rel not in payload["audit_history"]:
             payload["audit_history"].append(base_mm_rel)
 
+        bf_note = (
+            f"Brownfield change request: {payload['raw_goal']}"
+            if payload["raw_goal"]
+            else (
+                "Mode 2 pure brownfield baseline alignment (no external prompt provided): "
+                "audit the reverse-engineered baseline PRD faithfully, surface any boundary, "
+                "contract, failure-handling, or concurrency blind spots, and converge to the "
+                "first verified v0 baseline without inventing unrequested features."
+            )
+        )
         next_pkt = self._build_agent_1a_dispatch(
             sid=sid,
             mode=mode,
             payload=payload,
             base_prd=baseline_prd,
-            latest_note=f"Brownfield change request: {payload['raw_goal']}",
+            latest_note=bf_note,
         )
         return self._accept_and_transition(
             tx=tx,
@@ -725,7 +755,7 @@ class V0xStateMachine:
             phase="pre_v0_refinement",
             round_num=draft_round,
             anchor_version_tag=anchor_tag,
-            raw_prompt_banner=payload["raw_goal"],
+            raw_prompt_banner=payload["raw_goal"] or None,
             prev_version_tag=prev_tag,
             current_version_tag=proposed.version_tag,
             stage_rank=STAGE_PRECHECK,
@@ -911,6 +941,22 @@ class V0xStateMachine:
         payload["dev_base_sha"] = dev_wt.base_sha
 
         if mode == "greenfield":
+            # Ensure Mode 1 greenfield dev worktree starts from a clean 0-to-1 workspace
+            # without touching main (release-merge three-set algebra preserves untouched files).
+            removed_any = False
+            for child in list(dev_wt.path.iterdir()):
+                if child.name == ".git":
+                    continue
+                if child.is_dir() and not child.is_symlink():
+                    shutil.rmtree(child)
+                else:
+                    child.unlink()
+                removed_any = True
+            if removed_any:
+                payload["dev_base_sha"] = commit_worktree_changes(
+                    dev_wt.path,
+                    "chore(v0x): prepare clean greenfield dev workspace",
+                )
             pkt = self._build_agent_2_dispatch(sid=sid, payload=payload, v0_prd=v0_prd)
             new_seq = state_seq + 1
             self.ledger.upsert_session(

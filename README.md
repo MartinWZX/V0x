@@ -13,13 +13,17 @@ uv tool install v0x
 v0x setup
 ```
 
-2. **Run from any empty directory (greenfield) or existing project (brownfield)** — no manual `git init` or mode selection required:
+2. **Run in Mode 1 (from prompt, 0-to-1) or Mode 2 (existing project, no prompt needed)** — no manual `git init` required:
 
-- **In Claude Code / Cursor / Codex**: just describe what you want in natural language (e.g., *"Use v0x to build ..."* or *"Use v0x to refactor ..."*).
+- **In Claude Code / Cursor / Codex**: describe what you want to build (Mode 1), or ask V0x to audit/establish `v0` on the current repository (Mode 2).
 - **In your terminal**:
 
 ```bash
+# Mode 1 (with prompt -> greenfield 0-to-1):
 v0x "Build a deterministic CLI calculator"
+
+# Mode 2 (no prompt -> existing project reverse-engineered into first v0 baseline):
+v0x run --project-root /path/to/existing-project
 ```
 
 ## Core Architecture

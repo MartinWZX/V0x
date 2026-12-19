@@ -347,6 +347,21 @@ def test_mcp_server_registers_all_seven_tools_and_dry_run_works(tmp_path: Path) 
     )
     assert result is not None
 
+    # Mode 2 via MCP: v0x_init_session with NO raw_goal_or_change_request routes to BROWNFIELD_REVERSING
+    bf_mcp = tmp_path / "bf_mcp"
+    bf_mcp.mkdir()
+    (bf_mcp / "app.py").write_text("def ping() -> str:\n    return 'pong'\n", encoding="utf-8")
+    init_m2 = asyncio.run(
+        server.call_tool(
+            "v0x_init_session",
+            {
+                "project_root": str(bf_mcp),
+            },
+        )
+    )
+    assert init_m2 is not None
+    assert "BROWNFIELD_REVERSING" in str(init_m2)
+
 
 def test_skill_installer_non_destructive_merge_uninstall_and_global(tmp_path: Path) -> None:
     proj = tmp_path / "proj"

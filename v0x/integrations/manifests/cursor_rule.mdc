@@ -8,7 +8,7 @@ alwaysApply: false
 
 When the user invokes V0x for greenfield creation or brownfield optimization:
 
-1. **Zero-Friction Start**: Call `v0x_init_session(mode="auto", raw_goal_or_change_request=<user_goal>)`. Do not require manual `git init` or mode selection.
+1. **Zero-Friction Start**: Call `v0x_init_session(mode="auto", raw_goal_or_change_request=<user_goal>)` for Mode 1 (greenfield 0-to-1 from prompt), or omit `raw_goal_or_change_request` for Mode 2 (existing codebase reverse-engineering to `v0`). Do not require manual `git init`.
 2. **Strict 100% V0 Gate (`AWAITING_HUMAN_REFINEMENT`)**:
    - Execute `AGENT_1C` / `AGENT_1A` / `AGENT_1B` packets in clean subagent turns and submit pure JSON with `v0x_submit_artifact`.
    - Whenever `readiness_score < 100` or `blind_spots` is non-empty, ask the user the structured option questions (never auto-answer on their behalf), then submit `v0x_submit_human_decision` with `action="continue_refining"` so Agent 1B distills and loops back to Agent 1A until 100% alignment is achieved.

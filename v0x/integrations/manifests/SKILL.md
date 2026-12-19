@@ -7,11 +7,11 @@ description: Deterministic V0-to-Vn convergence harness. Automatically turns any
 
 When the user asks to build a project from scratch or optimize/refactor an existing codebase using V0x, **hide all low-level state-machine and MCP mechanics** and execute the closed-loop workflow below automatically.
 
-## 1. Session Kickoff (Zero-Friction Mode Detection)
+## 1. Session Kickoff (Two-Mode Routing)
 
-1. Call `v0x_init_session` with:
-   - `mode="auto"` (automatically detects empty greenfield vs existing brownfield repository, and auto-initializes Git cleanly for non-Git directories without touching dirty existing Git repos)
-   - `raw_goal_or_change_request` set to the user's requirement
+1. Call `v0x_init_session` with `mode="auto"` (auto-initializes Git cleanly for non-Git directories without touching dirty existing Git repos):
+   - **Mode 1 (Prompt provided -> Greenfield 0-to-1)**: pass `raw_goal_or_change_request` set to the user's requirement prompt.
+   - **Mode 2 (No prompt -> Brownfield reverse-engineer to `v0`)**: omit `raw_goal_or_change_request` (or pass `null`) so V0x strips the existing repository to pure code, reverse-engineers `baseline` via Agent 1C, and refines the first `v0` baseline via Agent 1A.
 2. If resuming an existing session, inspect state via `v0x_session_status` first and fetch pending work via `v0x_next_dispatches`.
 
 ## 2. Upper Half — Smart V0 Boundary Gate (`REFINING_*` & `AWAITING_HUMAN_REFINEMENT`)

@@ -414,7 +414,7 @@ def test_non_git_brownfield_auto_bootstrap_and_paused_retry_resume(tmp_path: Pat
     (bf_dir / "calc.py").write_text("def add(a: int, b: int) -> int:\n    return a + b\n", encoding="utf-8")
 
     sm = V0xStateMachine(bf_dir)
-    res = sm.init_session(mode="auto", raw_goal_or_change_request="Refactor calc.py safely")
+    res = sm.init_session(mode="auto")
     sid = res.session_id
     assert res.current_state == SessionState.BROWNFIELD_REVERSING
     d_1c = res.next_dispatches[0]

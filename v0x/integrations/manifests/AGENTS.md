@@ -2,7 +2,7 @@
 
 When the user asks to build or optimize a project with V0x, run the full V0-to-Vn deterministic convergence loop via the V0x MCP tools without exposing internal state-machine complexity:
 
-1. **Initialize Automatically**: Call `v0x_init_session` with `mode="auto"` and the user's natural-language goal (or check `v0x_session_status` when resuming).
+1. **Initialize Automatically**: Call `v0x_init_session` with `mode="auto"` — pass `raw_goal_or_change_request` for Mode 1 (greenfield 0-to-1 from prompt), or omit it for Mode 2 (reverse-engineer an existing codebase into the first `v0` baseline). Check `v0x_session_status` when resuming.
 2. **Strict 100% V0 Refinement Gate**:
    - Dispatch `AGENT_1C` / `AGENT_1A` / `AGENT_1B` packets in clean contexts and submit pure JSON via `v0x_submit_artifact`.
    - At `AWAITING_HUMAN_REFINEMENT`: whenever `readiness_score < 100` or `blind_spots` is non-empty, present the option-guided `blind_spots` questions directly to the user (never auto-answer on their behalf), then call `v0x_submit_human_decision(action="continue_refining", question_answers=...)` to distill via Agent 1B and re-evaluate via Agent 1A.

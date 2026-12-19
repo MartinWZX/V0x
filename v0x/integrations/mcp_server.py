@@ -31,7 +31,7 @@ class V0xMCPBackend(Protocol):
         project_root: Path,
         *,
         mode: str = "auto",
-        raw_goal_or_change_request: str,
+        raw_goal_or_change_request: str | None = None,
         target_languages: list[str] | None = None,
     ) -> ArtifactSubmissionResult: ...
 
@@ -98,7 +98,7 @@ class _DefaultLedgerBackend:
         project_root: Path,
         *,
         mode: str = "auto",
-        raw_goal_or_change_request: str,
+        raw_goal_or_change_request: str | None = None,
         target_languages: list[str] | None = None,
     ) -> ArtifactSubmissionResult:
         sm = self._get_state_machine(project_root)
@@ -216,12 +216,12 @@ def create_mcp_server(backend: V0xMCPBackend | None = None) -> Any:
 
     @server.tool(name="v0x_init_session")
     def v0x_init_session(
-        raw_goal_or_change_request: str,
+        raw_goal_or_change_request: Optional[str] = None,
         mode: str = "auto",
         target_languages: Optional[list[str]] = None,
         project_root: Optional[str] = None,
     ) -> dict[str, Any]:
-        """Initialize a V0x convergence session (defaults to auto greenfield/brownfield detection)."""
+        """Initialize a V0x convergence session (Mode 1: prompt -> greenfield 0->1; Mode 2: no prompt -> brownfield reverse-engineer to v0)."""
         with contextlib.redirect_stdout(sys.stderr):
             res = be.init_session(
                 _resolve_root(project_root),

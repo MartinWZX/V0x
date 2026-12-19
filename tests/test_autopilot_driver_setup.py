@@ -67,13 +67,20 @@ def test_bare_goal_cli_non_git_empty_dir_and_minimalist_help(tmp_path: Path) -> 
 
 
 def test_brownfield_auto_detection_and_convergence(tmp_path: Path) -> None:
+    runner = CliRunner()
+
+    # Bare `v0x` with no args still prints help (never auto-runs)
+    bare_res = runner.invoke(app, [])
+    assert bare_res.exit_code in (0, 2)
+    assert "Usage:" in bare_res.output
+
+    # Mode 2 (no prompt on existing project) -> routes strictly to brownfield reverse-engineering -> v0
     bf_dir = tmp_path / "existing_proj"
     bf_dir.mkdir()
     (bf_dir / "math_util.py").write_text("def double(x: int) -> int:\n    return x * 2\n", encoding="utf-8")
 
     summary = run_autopilot(
         bf_dir,
-        "Verify and document existing math_util module",
         mode="auto",
         driver=DeterministicMockDriver(),
         auto_approve=True,
@@ -82,6 +89,62 @@ def test_brownfield_auto_detection_and_convergence(tmp_path: Path) -> None:
     assert summary.final_state == SessionState.COMPLETED
     assert summary.converged is True
     assert (bf_dir / "docs" / "v0x_audit" / "mindmap.html").is_file()
+
+    # Mode 2 via CLI: `v0x run --project-root <dir>` without prompt
+    bf_cli_dir = tmp_path / "existing_proj_cli"
+    bf_cli_dir.mkdir()
+    (bf_cli_dir / "math_util.py").write_text("def double(x: int) -> int:\n    return x * 2\n", encoding="utf-8")
+    cli_res = runner.invoke(
+        app,
+        [
+            "run",
+            "--driver",
+            "mock",
+            "--auto",
+            "--project-root",
+            str(bf_cli_dir),
+            "--json",
+        ],
+    )
+    assert cli_res.exit_code == 0, cli_res.output
+    cli_summary = json.loads(cli_res.output)
+    assert cli_summary["mode"] == "brownfield"
+    assert cli_summary["converged"] is True
+
+    # Mode 1 strict routing: providing a prompt even on a directory with existing code routes to greenfield
+    prompt_on_existing = tmp_path / "prompt_on_existing"
+    prompt_on_existing.mkdir()
+    (prompt_on_existing / "legacy.py").write_text("def old() -> int:\n    return 1\n", encoding="utf-8")
+    gf_summary = run_autopilot(
+        prompt_on_existing,
+        "Build a brand new deterministic calculator",
+        mode="auto",
+        driver=DeterministicMockDriver(),
+        auto_approve=True,
+    )
+    assert gf_summary.mode == "greenfield"
+    assert gf_summary.converged is True
+    assert (prompt_on_existing / "calc.py").is_file()
+    assert (prompt_on_existing / "legacy.py").is_file()
+
+    # No prompt in an empty directory raises EMPTY_GOAL cleanly without initializing Git
+    empty_no_prompt = tmp_path / "empty_no_prompt"
+    empty_no_prompt.mkdir()
+    err_res = runner.invoke(
+        app,
+        [
+            "run",
+            "--driver",
+            "mock",
+            "--auto",
+            "--project-root",
+            str(empty_no_prompt),
+            "--json",
+        ],
+    )
+    assert err_res.exit_code == 1
+    assert json.loads(err_res.output)["code"] == "EMPTY_GOAL"
+    assert not (empty_no_prompt / ".git").exists()
 
 
 def test_real_two_round_convergence_and_smart_v0_gate_interactive(tmp_path: Path) -> None:

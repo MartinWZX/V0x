@@ -48,7 +48,7 @@ _KNOWN_COMMANDS: frozenset[str] = frozenset(
 
 app = typer.Typer(
     name="v0x",
-    help='V0x — From rock-solid v0 to verified convergence. Quickstart: `v0x "Your goal"`',
+    help='V0x — From rock-solid v0 to verified convergence. Mode 1 (0->1): `v0x "Your goal"` | Mode 2 (existing repo -> v0): `v0x run`',
     no_args_is_help=True,
 )
 
@@ -115,8 +115,15 @@ def _root_callback(
 
 @app.command("run")
 def run_cmd(
-    goal: str = typer.Argument(..., help="Natural-language requirement or optimization goal."),
-    mode: str = typer.Option("auto", "--mode", help="Execution mode: auto|greenfield|brownfield|self_bootstrap."),
+    goal: Optional[str] = typer.Argument(
+        None,
+        help="Natural-language requirement (Mode 1: greenfield 0->1). Omit to run Mode 2 (brownfield reverse-engineer existing project to v0).",
+    ),
+    mode: str = typer.Option(
+        "auto",
+        "--mode",
+        help="Execution mode: auto (prompt->greenfield, no prompt->brownfield)|greenfield|brownfield|self_bootstrap.",
+    ),
     driver: str = typer.Option("auto", "--driver", help="Sub-agent driver: auto|http|claude-cli|codex-cli|mock."),
     auto: bool = typer.Option(
         False,
@@ -262,8 +269,16 @@ def ui_cmd(
 
 @app.command("init", hidden=True)
 def init_cmd(
-    goal: str = typer.Option(..., "--goal", help="Raw user goal or brownfield change request."),
-    mode: str = typer.Option("auto", "--mode", help="Session mode: auto|greenfield|brownfield|self_bootstrap."),
+    goal: Optional[str] = typer.Option(
+        None,
+        "--goal",
+        help="Natural-language prompt (Mode 1: greenfield if provided; Mode 2: brownfield reverse-engineer if omitted).",
+    ),
+    mode: str = typer.Option(
+        "auto",
+        "--mode",
+        help="Session mode: auto (prompt->greenfield, no prompt->brownfield)|greenfield|brownfield|self_bootstrap.",
+    ),
     target_languages: Optional[str] = typer.Option(
         None, "--target-languages", help="Comma-separated canonical lowercase languages."
     ),

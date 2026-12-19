@@ -2,7 +2,7 @@
 
 ## Core MCP Tools (7)
 
-- `v0x_init_session`: Initialize a greenfield, brownfield, auto, or self_bootstrap session.
+- `v0x_init_session`: Initialize a session (`mode="auto"` routes prompt -> Mode 1 greenfield, omitted prompt -> Mode 2 brownfield; explicit `greenfield`, `brownfield`, or `self_bootstrap` also supported).
 - `v0x_session_status`: Inspect cross-session WAL state without mutation.
 - `v0x_next_dispatches`: Retrieve pending cold-start SubAgentDispatchPackets.
 - `v0x_submit_artifact`: Validate, run physical hooks, and advance state idempotently.

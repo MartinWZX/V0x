@@ -187,7 +187,7 @@ def test_brownfield_baseline_mindmap_and_cli_ui_integration(tmp_path: Path) -> N
     assert help_res.exit_code == 0
     assert "ui" in help_res.output
 
-    # Run brownfield project with `--ui --ui-port 0 --lang zh --json`
+    # Run brownfield project (Mode 2: no prompt) with `--ui --ui-port 0 --lang zh --json`
     bf = tmp_path / "bf_ui"
     bf.mkdir()
     (bf / "math_util.py").write_text("def double(x: int) -> int:\n    return x * 2\n", encoding="utf-8")
@@ -195,7 +195,6 @@ def test_brownfield_baseline_mindmap_and_cli_ui_integration(tmp_path: Path) -> N
         app,
         [
             "run",
-            "Verify and document existing math_util module",
             "--driver",
             "mock",
             "--auto",
