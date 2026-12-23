@@ -1,5 +1,10 @@
 # V0x
 
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg)](pyproject.toml)
+[![MCP Compatible](https://img.shields.io/badge/MCP-Server%20%2B%20Skill-10B981.svg)](API_DOCS.md)
+[![Zero LLM SDK](https://img.shields.io/badge/LLM%20SDK-Zero%20Dependency-6366F1.svg)](pyproject.toml)
+
 [English](README.md) | **简体中文**
 
 *从坚如磐石的 `v0` 基线出发，跨语言确定性收敛至可验证的交付代码。*
@@ -49,10 +54,11 @@ V0x 将**确定性工程控制层**（Python 状态机、Tree-sitter AST、隔�
 ### 1. 安装与初始化
 
 ```bash
-# 全局安装 V0x CLI（从包或本地源码安装）
-uv tool install v0x
-# 若从当前源码仓库本地可编辑安装：
-# uv tool install --editable .
+# 从本地源码仓库全局安装 V0x CLI（当前已验证方式）
+uv tool install --editable .
+# 或非可编辑方式安装：
+# uv tool install .
+# （待发布至 PyPI 后也可直接：uv tool install v0x / pip install v0x）
 
 # 可选：一次性全局注册到 Claude Code、Cursor 与 Codex（非破坏性合并配置）
 v0x setup
@@ -128,10 +134,18 @@ test_commands:
 
 ```bash
 uv sync
-uv run pytest
+uv run ruff check v0x tests
+uv run pytest -W default
+uv run v0x publish --dry-run --json
 ```
 
-V0x 已在自身仓库完成端到端自举验证，交互式架构思维导图与审计报告见 `docs/bootstrap_audit/mindmap.html` 与 `docs/bootstrap_audit/bootstrap_audit_report.json`。
+V0x 已在自身仓库完成端到端自举验证，交互式架构思维导图与审计报告见 [docs/bootstrap_audit/index.html](docs/bootstrap_audit/index.html)、[docs/bootstrap_audit/mindmap.html](docs/bootstrap_audit/mindmap.html) 与 [docs/bootstrap_audit/bootstrap_audit_report.json](docs/bootstrap_audit/bootstrap_audit_report.json)。
+
+## 相关文档
+
+- [API 与 CLI 参考手册](API_DOCS.md)
+- [变更日志（CHANGELOG）](CHANGELOG.md)
+- [开源协议（MIT License）](LICENSE)
 
 ## 隐私与安全声明
 

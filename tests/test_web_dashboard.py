@@ -24,7 +24,8 @@ def _http_get(url: str, timeout: float = 5.0) -> tuple[int, str, bytes]:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             return resp.status, resp.headers.get("Content-Type", ""), resp.read()
     except urllib.error.HTTPError as exc:
-        return exc.code, exc.headers.get("Content-Type", ""), exc.read()
+        with exc:
+            return exc.code, exc.headers.get("Content-Type", ""), exc.read()
 
 
 def _http_method(url: str, method: str) -> tuple[int, dict[str, object]]:
@@ -33,7 +34,8 @@ def _http_method(url: str, method: str) -> tuple[int, dict[str, object]]:
         with urllib.request.urlopen(req, timeout=5.0) as resp:
             return resp.status, json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
-        return exc.code, json.loads(exc.read().decode("utf-8"))
+        with exc:
+            return exc.code, json.loads(exc.read().decode("utf-8"))
 
 
 def test_dashboard_read_only_empty_project_and_path_jail(tmp_path: Path) -> None:
@@ -266,3 +268,49 @@ def test_repo_privacy_scanner_passes_with_web_dashboard_and_i18n() -> None:
     repo_root = Path(__file__).resolve().parent.parent
     report = scan_repository_privacy(repo_root)
     assert report.passed, f"Privacy violations found: {report.violations}"
+
+
+def test_dashboard_read_only_ledger_and_real_dispatch_receipt_fields(tmp_path: Path) -> None:
+    from v0x.infra.cache_ledger import CacheLedger
+
+    proj = tmp_path / "ro_dash"
+    proj.mkdir()
+    summary = run_autopilot(
+        proj,
+        "Build a deterministic integer calculator",
+        mode="auto",
+        driver=DeterministicMockDriver(),
+        auto_approve=True,
+    )
+    assert summary.converged is True
+
+    db_path = proj / ".v0x" / "ledger.db"
+    # Verify read-only CacheLedger forbids write transactions
+    ro_ledger = CacheLedger(db_path, read_only=True)
+    try:
+        with ro_ledger.write_transaction():
+            raise AssertionError("Expected RuntimeError on read-only ledger")
+    except RuntimeError as exc:
+        assert "READ_ONLY_LEDGER" in str(exc)
+
+    mtime_before = db_path.stat().st_mtime_ns
+    snap1 = build_session_snapshot(proj, session_id=summary.session_id)
+    snap2 = build_session_snapshot(proj, session_id=summary.session_id)
+    assert db_path.stat().st_mtime_ns == mtime_before
+    assert snap1["session"]["session_id"] == snap2["session"]["session_id"]
+
+    # Real target_entity_id and test_tier populated for Agent 3 dispatches
+    a3_dispatches = [
+        d for d in snap1["session"]["dispatches"] if d["agent_role"] == "AGENT_3_TIERED_TESTER"
+    ]
+    assert a3_dispatches
+    assert all(d["target_entity_id"] for d in a3_dispatches)
+    assert all(d["test_tier"] for d in a3_dispatches)
+
+    # Sandbox receipts expose real output_sha256 and string command (no fabricated duration_ms)
+    receipts = snap1["session"]["sandbox_receipts"]
+    assert receipts
+    for r in receipts:
+        assert isinstance(r["command"], str) and r["command"]
+        assert isinstance(r["output_sha256"], str) and len(r["output_sha256"]) == 64
+        assert "duration_ms" not in r

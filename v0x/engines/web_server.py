@@ -387,7 +387,7 @@ def build_session_snapshot(project_root: Path, session_id: str | None = None) ->
             "session": None,
         }
 
-    ledger = CacheLedger(db_path)
+    ledger = CacheLedger(db_path, read_only=True)
     all_rows = ledger.list_sessions(limit=50)
     cache_stats = ledger.get_cache_stats()
 
@@ -444,7 +444,11 @@ def build_session_snapshot(project_root: Path, session_id: str | None = None) ->
     blind_spots = payload.get("latest_blind_spots", []) if isinstance(payload.get("latest_blind_spots"), list) else []
 
     round_history = ledger.list_round_history(sid)
-    dispatches = ledger.list_dispatches_for_session(sid, limit=150)
+    dispatches = ledger.list_dispatches_for_session(
+        sid,
+        limit=150,
+        dispatch_meta=payload.get("dispatch_meta", {}) if isinstance(payload.get("dispatch_meta"), dict) else {},
+    )
     receipts = ledger.list_receipts_for_session(sid, limit=150)
 
     cb_raw = payload.get("circuit_breaker") if isinstance(payload.get("circuit_breaker"), dict) else {}

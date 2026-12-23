@@ -668,7 +668,7 @@
                   <th id="th-r-id">Receipt</th>
                   <th id="th-r-cmd">Command</th>
                   <th id="th-r-exit">Exit</th>
-                  <th id="th-r-dur">Duration</th>
+                  <th id="th-r-dur">Output SHA</th>
                 </tr>
               </thead>
               <tbody id="receipt-tbody"></tbody>
@@ -734,7 +734,7 @@
           thReceipt: "Receipt",
           thCmd: "Command",
           thExit: "Exit",
-          thDur: "Duration",
+          thDur: "Output SHA",
           layer1Tag: "L1",
           layer2Tag: "L2",
           lockedTag: "LOCKED",
@@ -817,7 +817,7 @@
           thReceipt: "回执 ID",
           thCmd: "执行命令",
           thExit: "退出码",
-          thDur: "耗时",
+          thDur: "输出校验",
           layer1Tag: "第一层",
           layer2Tag: "第二层",
           lockedTag: "已锁定",
@@ -1149,7 +1149,7 @@
             r.receipt_id,
             cmdStr,
             r.timed_out ? "TIMEOUT" : String(r.exit_code),
-            String(r.duration_ms || 0) + " ms"
+            r.output_sha256 ? String(r.output_sha256).slice(0, 12) : "-"
           ];
           for (const val of cells) {
             const td = document.createElement("td");

@@ -368,3 +368,53 @@ def test_dual_signal_monotonic_circuit_breaker() -> None:
     assert cb.summary_dict()["stagnant_steps"] == 0
     with pytest.raises(ValueError, match="extra_rounds must be positive"):
         cb.grant_resume_budget(0)
+
+
+def test_java_rust_pure_io_bypass_blocked_call_extraction_cpp_refs_and_escaping_ephemeral(tmp_path: Path) -> None:
+    from v0x.adapters.languages.java import JavaAdapter
+    from v0x.adapters.languages.rust import RustAdapter
+    from v0x.engines.test_runner import _analyze_code_for_tokens_skips_and_invocations
+    from v0x.infra.ast_indexer import index_repository_ast
+
+    # 1. Java System.out.println("PASS") and Rust println!("PASS") MUST NOT count as real invocation/import
+    ja = JavaAdapter()
+    java_io = b'class T { public static void main(String[] a) { System.out.println("PASS"); } }'
+    _, _, java_inv = _analyze_code_for_tokens_skips_and_invocations(java_io, "T.java", ja)
+    assert java_inv is False
+
+    ra = RustAdapter()
+    rust_io = b'fn main() { println!("PASS"); }'
+    _, _, rust_inv = _analyze_code_for_tokens_skips_and_invocations(rust_io, "t.rs", ra)
+    assert rust_inv is False
+
+    # 2. Java helper.compute(1) MUST extract `compute` in called_symbols
+    java_cls = b"class A { void f() { helper.compute(1); } }"
+    ents = {e.entity_id: e for e in ja.extract_entities_and_calls("A.java", java_cls)}
+    assert "compute" in ents["A.java::A::f"].called_symbols
+    assert "helper.compute" in ents["A.java::A::f"].called_symbols
+
+    # 3. C++ cross-file out-of-line method referencing implicit member `count`
+    cpp_repo = tmp_path / "cpp_cross"
+    cpp_repo.mkdir()
+    (cpp_repo / "foo.hpp").write_text("class Foo {\npublic:\n  int count;\n  int get();\n};\n", encoding="utf-8")
+    (cpp_repo / "foo.cpp").write_text("int Foo::get() { int local = 1; return count + local; }\n", encoding="utf-8")
+    idx = index_repository_ast(cpp_repo)
+    assert "foo.cpp::(Foo).get" in idx.entities
+    assert idx.entities["foo.cpp::(Foo).get"].owner_type_id == "foo.hpp::Foo"
+    assert idx.entities["foo.cpp::(Foo).get"].referenced_owner_fields == ["count"]
+
+    # 4. Escaping ephemeral file path MUST raise SandboxError (not bare ValueError)
+    proj = tmp_path / "esc_proj"
+    pure = proj / ".v0x" / "pure" / "round-1"
+    pure.mkdir(parents=True)
+    (pure / "mod.py").write_text("def ok() -> int:\n    return 1\n", encoding="utf-8")
+    with pytest.raises(SandboxError) as exc_info:
+        run_sandbox_command(
+            proj,
+            ".v0x/pure/round-1",
+            session_id="s-esc",
+            dispatch_id="d-esc",
+            command=f"{sys.executable} -c \"import mod; print(mod.ok())\"",
+            ephemeral_test_files={"../evil.py": "x = 1\n"},
+        )
+    assert exc_info.value.code == "INVALID_RELPATH"

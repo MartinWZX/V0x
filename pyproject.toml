@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "v0x"
-version = "0.0.1"
+version = "0.1.0"
 description = "Universal, language-agnostic, zero-LLM-SDK deterministic AI engineering harness and MCP/Skill/CLI workflow."
 readme = "README.md"
 license = { text = "MIT" }
@@ -14,13 +14,18 @@ authors = [
 ]
 keywords = ["ai-coding", "deterministic", "mcp", "tree-sitter", "ast", "engineering-harness"]
 classifiers = [
-    "Development Status :: 3 - Alpha",
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
     "Intended Audience :: Developers",
     "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development :: Build Tools",
     "Topic :: Software Development :: Quality Assurance",
+    "Typing :: Typed",
 ]
 dependencies = [
     "pydantic>=2.7",
@@ -39,19 +44,44 @@ dependencies = [
     "tree-sitter-cpp>=0.23,<0.26",
 ]
 
+[project.urls]
+Homepage = "https://github.com/MartinWZX/V0x"
+Repository = "https://github.com/MartinWZX/V0x"
+Documentation = "https://github.com/MartinWZX/V0x/blob/main/API_DOCS.md"
+Changelog = "https://github.com/MartinWZX/V0x/blob/main/CHANGELOG.md"
+Issues = "https://github.com/MartinWZX/V0x/issues"
+
 [project.scripts]
 v0x = "v0x.cli:main"
 
 [dependency-groups]
 dev = [
     "pytest>=8.0",
+    "ruff>=0.9",
 ]
 
-[tool.hatch.build]
-include = ["v0x/**"]
+[tool.hatch.build.targets.sdist]
+include = [
+    "v0x/**",
+    "tests/**",
+    "README.md",
+    "README.zh-CN.md",
+    "API_DOCS.md",
+    "CHANGELOG.md",
+    "LICENSE",
+    "pyproject.toml",
+]
 
 [tool.hatch.build.targets.wheel]
 packages = ["v0x"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "B"]
+ignore = ["E501", "B008"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

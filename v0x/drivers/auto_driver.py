@@ -10,7 +10,7 @@ import re
 import shutil
 import subprocess
 import sys
-from typing import Any, Callable
+from typing import Any, Callable, Sequence
 import urllib.error
 import urllib.request
 
@@ -37,9 +37,11 @@ from v0x.core.schemas import (
     TierTestReport,
     _assert_safe_relpath,
 )
+from v0x.engines.test_runner import SandboxError
 from v0x.infra.ast_indexer import index_repository_ast
 
 SandboxExecutor = Callable[..., SandboxExecutionReceipt]
+_MAX_SANDBOX_TURNS = 6
 
 
 class DriverError(RuntimeError):
@@ -107,20 +109,76 @@ def _strip_code_fences(raw: str) -> str:
     return txt
 
 
-def _apply_jailed_file_writes(
+def _apply_jailed_file_ops(
     project_root: Path,
     workspace_relpath: str,
     file_writes: dict[str, str],
+    file_deletes: Sequence[str] = (),
 ) -> None:
-    """Apply driver-supplied file_writes strictly jailed within workspace_relpath."""
+    """Apply driver-supplied file_writes and file_deletes strictly jailed within workspace_relpath."""
     ws_root = (project_root.resolve(strict=False) / workspace_relpath).resolve(strict=False)
     for rel, content in file_writes.items():
-        _assert_safe_relpath(rel, "驱动写入文件")
+        try:
+            _assert_safe_relpath(rel, "驱动写入文件")
+        except ValueError as exc:
+            raise DriverError("DRIVER_PATH_ESCAPE_BLOCKED", f"Blocked escaping file write: {rel!r} ({exc})") from exc
+        if any(seg == ".git" for seg in rel.replace("\\", "/").split("/")):
+            raise DriverError("DRIVER_PATH_ESCAPE_BLOCKED", f"Blocked write inside .git: {rel!r}")
         target = (ws_root / rel).resolve(strict=False)
         if not target.is_relative_to(ws_root):
             raise DriverError("DRIVER_PATH_ESCAPE_BLOCKED", f"Blocked escaping file write: {rel!r}")
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(str(content), encoding="utf-8", newline="\n")
+
+    for rel in file_deletes:
+        try:
+            _assert_safe_relpath(rel, "驱动删除文件")
+        except ValueError as exc:
+            raise DriverError("DRIVER_PATH_ESCAPE_BLOCKED", f"Blocked escaping file delete: {rel!r} ({exc})") from exc
+        if any(seg == ".git" for seg in rel.replace("\\", "/").split("/")):
+            raise DriverError("DRIVER_PATH_ESCAPE_BLOCKED", f"Blocked delete inside .git: {rel!r}")
+        candidate = ws_root / rel
+        if candidate.is_symlink():
+            raise DriverError("DRIVER_PATH_ESCAPE_BLOCKED", f"Blocked symlink delete: {rel!r}")
+        target = candidate.resolve(strict=False)
+        if not target.is_relative_to(ws_root):
+            raise DriverError("DRIVER_PATH_ESCAPE_BLOCKED", f"Blocked escaping file delete: {rel!r}")
+        if target.is_file():
+            target.unlink()
+
+
+def _apply_jailed_file_writes(
+    project_root: Path,
+    workspace_relpath: str,
+    file_writes: dict[str, str],
+) -> None:
+    """Backward-compatible wrapper applying file_writes strictly jailed within workspace_relpath."""
+    _apply_jailed_file_ops(project_root, workspace_relpath, file_writes)
+
+
+def _build_driver_envelope_note(packet: SubAgentDispatchPacket) -> str:
+    """Build envelope & compact expected JSON Schema instructions shared by HTTP and CLI drivers."""
+    parts: list[str] = []
+    if packet.write_mode != "read_only":
+        parts.append(
+            "\nIf you need to write or delete files inside the workspace, return a JSON object "
+            '{"file_writes": {"relpath": "content"}, "file_deletes": ["relpath"], "artifact": <schema_json>}; '
+            "otherwise return the schema JSON directly."
+        )
+    elif packet.agent_role == SubAgentRole.AGENT_3_TIERED_TESTER:
+        parts.append(
+            "\nTo run a verification command in the sandbox first, return "
+            '{"sandbox_command": "<cmd>", "ephemeral_test_files": {...}, "build_command": null}; '
+            "you will receive the receipt (or sandbox_error) and may run another command or output the final TierTestReport JSON."
+        )
+    if packet.expected_json_schema:
+        compact_schema = json.dumps(
+            packet.expected_json_schema,
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+        parts.append(f"\nExpected JSON Schema ({packet.expected_schema_name}):\n{compact_schema}")
+    return "".join(parts)
 
 
 class BaseSubAgentDriver(ABC):
@@ -176,10 +234,12 @@ class OpenAICompatHTTPDriver(BaseSubAgentDriver):
             with urllib.request.urlopen(req, timeout=self.timeout_sec) as resp:
                 resp_text = resp.read().decode("utf-8", errors="replace")
         except urllib.error.HTTPError as exc:
+            status_code = exc.code
+            exc.close()
             # Invariant #16: downgrade automatically on HTTP 400/422 when response_format is rejected
-            if use_json_format and exc.code in (400, 422):
+            if use_json_format and status_code in (400, 422):
                 return self._post_chat(messages, use_json_format=False)
-            raise DriverError("HTTP_DRIVER_ERROR", f"HTTP {exc.code} from {url}") from exc
+            raise DriverError("HTTP_DRIVER_ERROR", f"HTTP {status_code} from {url}") from exc
         except urllib.error.URLError as exc:
             raise DriverError("HTTP_DRIVER_UNREACHABLE", f"Failed to reach {url}: {exc.reason}") from exc
 
@@ -197,20 +257,7 @@ class OpenAICompatHTTPDriver(BaseSubAgentDriver):
         project_root: Path,
         run_sandbox_fn: SandboxExecutor,
     ) -> str:
-        extra_envelope_note = ""
-        if packet.write_mode != "read_only":
-            extra_envelope_note = (
-                "\nIf you need to write files into the workspace, return a JSON object "
-                '{"file_writes": {"relpath": "content"}, "artifact": <schema_json>}; '
-                "otherwise return the schema JSON directly."
-            )
-        elif packet.agent_role == SubAgentRole.AGENT_3_TIERED_TESTER:
-            extra_envelope_note = (
-                "\nTo run a verification command in the sandbox first, return "
-                '{"sandbox_command": "<cmd>", "ephemeral_test_files": {...}, "build_command": null}; '
-                "you will receive the receipt and then output the final TierTestReport JSON."
-            )
-
+        extra_envelope_note = _build_driver_envelope_note(packet)
         retry_note = (
             f"\n\n[PREVIOUS VALIDATION ERRORS]\n{json.dumps(packet.previous_validation_errors, ensure_ascii=False)}"
             if packet.previous_validation_errors
@@ -222,43 +269,72 @@ class OpenAICompatHTTPDriver(BaseSubAgentDriver):
         ]
 
         raw_content = _strip_code_fences(self._post_chat(messages, use_json_format=True))
-        try:
-            obj = json.loads(raw_content)
-        except json.JSONDecodeError:
-            # Invariant #16: pass malformed JSON untouched to V0xStateMachine._reject_dispatch for self-healing retry
-            return raw_content
+        for _turn in range(_MAX_SANDBOX_TURNS + 1):
+            try:
+                obj = json.loads(raw_content)
+            except json.JSONDecodeError:
+                # Invariant #16: pass malformed JSON untouched to V0xStateMachine._reject_dispatch for self-healing retry
+                return raw_content
 
-        if isinstance(obj, dict):
-            if packet.write_mode != "read_only" and isinstance(obj.get("file_writes"), dict):
-                _apply_jailed_file_writes(
+            if not isinstance(obj, dict):
+                return raw_content
+
+            if packet.write_mode != "read_only" and (
+                isinstance(obj.get("file_writes"), dict) or isinstance(obj.get("file_deletes"), list)
+            ):
+                file_writes = (
+                    {str(k): str(v) for k, v in obj["file_writes"].items()}
+                    if isinstance(obj.get("file_writes"), dict)
+                    else {}
+                )
+                file_deletes = (
+                    [str(p) for p in obj["file_deletes"]]
+                    if isinstance(obj.get("file_deletes"), list)
+                    else []
+                )
+                _apply_jailed_file_ops(
                     project_root,
                     packet.execution_workspace_relpath,
-                    {str(k): str(v) for k, v in obj["file_writes"].items()},
+                    file_writes,
+                    file_deletes,
                 )
                 if "artifact" in obj:
                     return json.dumps(obj["artifact"], ensure_ascii=False)
+                return raw_content
 
-            if packet.agent_role == SubAgentRole.AGENT_3_TIERED_TESTER and isinstance(obj.get("sandbox_command"), str):
-                rcpt = run_sandbox_fn(
-                    session_id=packet.session_id,
-                    dispatch_id=packet.dispatch_id,
-                    command=obj["sandbox_command"],
-                    ephemeral_test_files=obj.get("ephemeral_test_files"),
-                    build_command=obj.get("build_command"),
-                )
+            if (
+                packet.agent_role == SubAgentRole.AGENT_3_TIERED_TESTER
+                and isinstance(obj.get("sandbox_command"), str)
+                and _turn < _MAX_SANDBOX_TURNS
+            ):
+                try:
+                    rcpt = run_sandbox_fn(
+                        session_id=packet.session_id,
+                        dispatch_id=packet.dispatch_id,
+                        command=obj["sandbox_command"],
+                        ephemeral_test_files=obj.get("ephemeral_test_files"),
+                        build_command=obj.get("build_command"),
+                    )
+                    feedback = (
+                        "SandboxExecutionReceipt:\n"
+                        + rcpt.model_dump_json(indent=2)
+                        + "\nRun another sandbox command if needed, or output the final TierTestReport pure JSON."
+                    )
+                except SandboxError as exc:
+                    feedback = (
+                        "sandbox_error:\n"
+                        + json.dumps(
+                            {"sandbox_error": {"code": exc.code, "message": exc.message}},
+                            ensure_ascii=False,
+                        )
+                        + "\nFix the command and retry, or output the final TierTestReport pure JSON."
+                    )
                 messages.append({"role": "assistant", "content": raw_content})
-                messages.append(
-                    {
-                        "role": "user",
-                        "content": (
-                            "SandboxExecutionReceipt:\n"
-                            + rcpt.model_dump_json(indent=2)
-                            + "\nNow output the final TierTestReport pure JSON."
-                        ),
-                    }
-                )
-                follow = _strip_code_fences(self._post_chat(messages, use_json_format=True))
-                return follow
+                messages.append({"role": "user", "content": feedback})
+                raw_content = _strip_code_fences(self._post_chat(messages, use_json_format=True))
+                continue
+
+            return raw_content
 
         return raw_content
 
@@ -271,26 +347,11 @@ class LocalCLIDriver(BaseSubAgentDriver):
         self.driver_name = f"{cli_kind}-cli"
         self.timeout_sec = timeout_sec
 
-    def execute_dispatch(
-        self,
-        packet: SubAgentDispatchPacket,
-        *,
-        project_root: Path,
-        run_sandbox_fn: SandboxExecutor,
-    ) -> str:
+    def _invoke_cli(self, prompt: str, *, project_root: Path) -> str:
         exe = shutil.which(self.cli_kind)
         if not exe:
             raise DriverError("LOCAL_CLI_NOT_FOUND", f"Local CLI binary {self.cli_kind!r} not found in PATH.")
-        prompt = (
-            f"{packet.system_prompt}\n\n{packet.user_prompt}\n\n"
-            f"Expected JSON Schema ({packet.expected_schema_name}):\n"
-            f"{json.dumps(packet.expected_json_schema, ensure_ascii=False)}"
-        )
-        if self.cli_kind == "claude":
-            cmd = [exe, "-p", prompt]
-        else:
-            cmd = [exe, "exec", prompt]
-
+        cmd = [exe, "-p", prompt] if self.cli_kind == "claude" else [exe, "exec", prompt]
         proc = subprocess.run(
             cmd,
             cwd=str(project_root),
@@ -301,7 +362,96 @@ class LocalCLIDriver(BaseSubAgentDriver):
             timeout=self.timeout_sec,
             check=False,
         )
-        return _strip_code_fences(proc.stdout)
+        out = _strip_code_fences(proc.stdout)
+        if proc.returncode != 0 and not out.strip():
+            raise DriverError(
+                "LOCAL_CLI_FAILED",
+                f"{self.cli_kind} exited {proc.returncode}: {proc.stderr.strip()[:500]}",
+            )
+        return out
+
+    def execute_dispatch(
+        self,
+        packet: SubAgentDispatchPacket,
+        *,
+        project_root: Path,
+        run_sandbox_fn: SandboxExecutor,
+    ) -> str:
+        envelope_note = _build_driver_envelope_note(packet)
+        retry_note = (
+            f"\n\n[PREVIOUS VALIDATION ERRORS]\n{json.dumps(packet.previous_validation_errors, ensure_ascii=False)}"
+            if packet.previous_validation_errors
+            else ""
+        )
+        transcript = f"{packet.system_prompt}{envelope_note}\n\n{packet.user_prompt}{retry_note}"
+        raw_content = self._invoke_cli(transcript, project_root=project_root)
+
+        for _turn in range(_MAX_SANDBOX_TURNS + 1):
+            try:
+                obj = json.loads(raw_content)
+            except json.JSONDecodeError:
+                return raw_content
+
+            if not isinstance(obj, dict):
+                return raw_content
+
+            if packet.write_mode != "read_only" and (
+                isinstance(obj.get("file_writes"), dict) or isinstance(obj.get("file_deletes"), list)
+            ):
+                file_writes = (
+                    {str(k): str(v) for k, v in obj["file_writes"].items()}
+                    if isinstance(obj.get("file_writes"), dict)
+                    else {}
+                )
+                file_deletes = (
+                    [str(p) for p in obj["file_deletes"]]
+                    if isinstance(obj.get("file_deletes"), list)
+                    else []
+                )
+                _apply_jailed_file_ops(
+                    project_root,
+                    packet.execution_workspace_relpath,
+                    file_writes,
+                    file_deletes,
+                )
+                if "artifact" in obj:
+                    return json.dumps(obj["artifact"], ensure_ascii=False)
+                return raw_content
+
+            if (
+                packet.agent_role == SubAgentRole.AGENT_3_TIERED_TESTER
+                and isinstance(obj.get("sandbox_command"), str)
+                and _turn < _MAX_SANDBOX_TURNS
+            ):
+                try:
+                    rcpt = run_sandbox_fn(
+                        session_id=packet.session_id,
+                        dispatch_id=packet.dispatch_id,
+                        command=obj["sandbox_command"],
+                        ephemeral_test_files=obj.get("ephemeral_test_files"),
+                        build_command=obj.get("build_command"),
+                    )
+                    feedback = (
+                        "SandboxExecutionReceipt:\n"
+                        + rcpt.model_dump_json(indent=2)
+                        + "\nRun another sandbox command if needed, or output the final TierTestReport pure JSON."
+                    )
+                except SandboxError as exc:
+                    feedback = (
+                        "sandbox_error:\n"
+                        + json.dumps(
+                            {"sandbox_error": {"code": exc.code, "message": exc.message}},
+                            ensure_ascii=False,
+                        )
+                        + "\nFix the command and retry, or output the final TierTestReport pure JSON."
+                    )
+                transcript = f"{transcript}\n\n[ASSISTANT]\n{raw_content}\n\n[USER]\n{feedback}"
+                raw_content = self._invoke_cli(transcript, project_root=project_root)
+                continue
+
+            return raw_content
+
+        return raw_content
 
 
 class DeterministicMockDriver(BaseSubAgentDriver):

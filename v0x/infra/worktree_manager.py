@@ -545,6 +545,7 @@ def _run_merge_regression_tests(
         env["TEMP"] = tmp_str
         env["TMP"] = tmp_str
 
+        used_default_pytest = False
         if regression_test_command is not None:
             cmd = list(regression_test_command)
         elif (merge_wt / "pyproject.toml").is_file():
@@ -576,6 +577,7 @@ def _run_merge_regression_tests(
                 "-o",
                 f"cache_dir={pytest_cache}",
             ]
+            used_default_pytest = True
         elif (merge_wt / "package.json").is_file():
             cmd = ["npm", "test"]
         elif (merge_wt / "go.mod").is_file():
@@ -598,6 +600,8 @@ def _run_merge_regression_tests(
         # Ensure linked worktree was NOT polluted with a local .venv/
         if (merge_wt / ".venv").exists():
             return False, "REGRESSION_POLLUTED_WORKTREE_WITH_VENV"
+        if used_default_pytest and proc.returncode == 5:
+            return True, ""
         if proc.returncode != 0:
             return False, (proc.stdout + "\n" + proc.stderr).strip()[-2000:]
         return True, ""

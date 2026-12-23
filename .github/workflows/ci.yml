@@ -1,0 +1,66 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Set up Python ${{ matrix.python-version }}
+        run: uv python install ${{ matrix.python-version }}
+
+      - name: Sync dependencies
+        run: uv sync --locked --python ${{ matrix.python-version }}
+
+      - name: Lint with Ruff
+        run: uv run --python ${{ matrix.python-version }} ruff check v0x tests
+
+      - name: Run test suite
+        run: uv run --python ${{ matrix.python-version }} pytest -W error -v
+
+      - name: Run Hook 5 privacy audit (dry-run)
+        run: uv run --python ${{ matrix.python-version }} v0x publish --dry-run --json
+
+  build:
+    name: Build & Wheel Smoke Test
+    runs-on: ubuntu-latest
+    needs: test
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Build sdist and wheel
+        run: uv build
+
+      - name: Smoke test built wheel in isolated environment
+        run: |
+          uv venv --python 3.12 /tmp/v0x-smoke
+          uv pip install --python /tmp/v0x-smoke/bin/python dist/*.whl
+          /tmp/v0x-smoke/bin/v0x --version
+          /tmp/v0x-smoke/bin/v0x --help
+          /tmp/v0x-smoke/bin/python -m v0x --version

@@ -321,6 +321,7 @@ def index_repository_ast(
     resolved_owner_fields_hash: dict[str, str] = {}
     for eid, ent in extracted_all.items():
         if ent.owner_type_id is not None:
+            is_cross_file_placeholder = ent.owner_type_id.startswith("*::")
             actual_owner = _resolve_cross_file_owner_type(
                 ent.owner_type_id,
                 ent.file_path,
@@ -328,9 +329,16 @@ def index_repository_ast(
             )
             resolved_owners[eid] = actual_owner
             if actual_owner and actual_owner in index.type_fields:
-                resolved_owner_fields_hash[eid] = index.type_fields[actual_owner].owner_type_fields_hash
+                tf = index.type_fields[actual_owner]
+                resolved_owner_fields_hash[eid] = tf.owner_type_fields_hash
+                if is_cross_file_placeholder and ent.language in ("c", "cpp"):
+                    ent.referenced_owner_fields = sorted(
+                        set(ent.referenced_owner_fields) & set(tf.fields_hash_map.keys())
+                    )
             else:
                 resolved_owner_fields_hash[eid] = ""
+                if is_cross_file_placeholder and ent.language in ("c", "cpp"):
+                    ent.referenced_owner_fields = []
         else:
             resolved_owners[eid] = None
             resolved_owner_fields_hash[eid] = ""

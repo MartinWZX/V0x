@@ -274,10 +274,14 @@ class ProtocolBroker:
         session_id: str,
         worktree_relpath: str,
         conn: sqlite3.Connection,
+        *,
+        exclude_dispatch_id: str | None = None,
     ) -> None:
         """Enforce single-writer serialization per worktree_relpath."""
         pending = self.ledger.list_pending_dispatches(session_id, conn=conn)
         for pkt in pending:
+            if exclude_dispatch_id is not None and pkt.dispatch_id == exclude_dispatch_id:
+                continue
             if pkt.write_mode != "read_only" and pkt.execution_workspace_relpath == worktree_relpath:
                 raise ProtocolBrokerError(
                     "CONCURRENT_WRITER_BLOCKED",
@@ -352,11 +356,44 @@ class ProtocolBroker:
                     f"SOURCE_MODE_MISMATCH: expected {ctx['expected_source_mode']!r}, got {parsed.decomposed_prd.source_mode!r}"
                 )
 
+        elif isinstance(parsed, ReviewPatchOutput):
+            if "expected_version_tag" in ctx and parsed.prd_patch.target_version_tag != ctx["expected_version_tag"]:
+                errors.append(
+                    f"VERSION_TAG_MISMATCH: expected {ctx['expected_version_tag']!r}, got {parsed.prd_patch.target_version_tag!r}"
+                )
+            if "expected_source_mode" in ctx and parsed.prd_patch.target_source_mode != ctx["expected_source_mode"]:
+                errors.append(
+                    f"SOURCE_MODE_MISMATCH: expected {ctx['expected_source_mode']!r}, got {parsed.prd_patch.target_source_mode!r}"
+                )
+            if "expected_base_prd_sha256" in ctx and parsed.prd_patch.base_prd_sha256 != ctx["expected_base_prd_sha256"]:
+                errors.append(
+                    f"BASE_PRD_SHA256_MISMATCH: expected {ctx['expected_base_prd_sha256']!r}, got {parsed.prd_patch.base_prd_sha256!r}"
+                )
+
+        elif isinstance(parsed, PRDPatchProposal):
+            if "expected_version_tag" in ctx and parsed.target_version_tag != ctx["expected_version_tag"]:
+                errors.append(
+                    f"VERSION_TAG_MISMATCH: expected {ctx['expected_version_tag']!r}, got {parsed.target_version_tag!r}"
+                )
+            if "expected_source_mode" in ctx and parsed.target_source_mode != ctx["expected_source_mode"]:
+                errors.append(
+                    f"SOURCE_MODE_MISMATCH: expected {ctx['expected_source_mode']!r}, got {parsed.target_source_mode!r}"
+                )
+            if "expected_base_prd_sha256" in ctx and parsed.base_prd_sha256 != ctx["expected_base_prd_sha256"]:
+                errors.append(
+                    f"BASE_PRD_SHA256_MISMATCH: expected {ctx['expected_base_prd_sha256']!r}, got {parsed.base_prd_sha256!r}"
+                )
+
         elif isinstance(parsed, (BuildManifest, PatchCommitReport, AnnotationBatchOutput, DocsSynthesisOutput, FinalAssemblyOutput)):
             if parsed.workspace_relpath != packet.execution_workspace_relpath:
                 errors.append(
                     f"WORKSPACE_RELPATH_MISMATCH: expected {packet.execution_workspace_relpath!r}, got {parsed.workspace_relpath!r}"
                 )
+            if isinstance(parsed, AnnotationBatchOutput) and "expected_chunk_id" in ctx:
+                if parsed.chunk_id != ctx["expected_chunk_id"]:
+                    errors.append(
+                        f"CHUNK_ID_MISMATCH: expected {ctx['expected_chunk_id']!r}, got {parsed.chunk_id!r}"
+                    )
 
         elif isinstance(parsed, ModuleReverseOutput):
             if "expected_chunk_id" in ctx and "assigned_module_ids" in ctx:

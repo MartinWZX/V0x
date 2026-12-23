@@ -6,20 +6,46 @@ import hashlib
 from pathlib import Path
 from typing import Iterable, Sequence
 
-from tree_sitter import Language, Node, Parser, Tree
+from tree_sitter import Node, Parser, Tree
 
 from v0x.adapters.base import (
     ByteEdit,
-    ExtractedEntity,
     LanguageAdapter,
-    ModulePreambleInfo,
     NonUTF8SourceError,
     SandboxRuntimeInfo,
     SyntaxCheckResult,
-    TypeFieldsInfo,
     apply_byte_edits,
     decode_and_normalize_source,
 )
+
+
+def extract_call_target_name(node: Node, source_bytes: bytes) -> str:
+    """Extract normalized callee/macro target name across Tree-sitter grammars."""
+    if node.type == "method_invocation":
+        name_n = node.child_by_field_name("name")
+        if name_n is None:
+            return ""
+        method_name = source_bytes[name_n.start_byte : name_n.end_byte].decode("utf-8", errors="replace").strip()
+        obj_n = node.child_by_field_name("object")
+        if obj_n is not None:
+            obj_name = source_bytes[obj_n.start_byte : obj_n.end_byte].decode("utf-8", errors="replace").strip()
+            if obj_name:
+                return f"{obj_name}.{method_name}"
+        return method_name
+
+    if node.type == "macro_invocation":
+        macro_n = node.child_by_field_name("macro") or (node.named_children[0] if node.named_children else None)
+        if macro_n is None:
+            return ""
+        macro_txt = source_bytes[macro_n.start_byte : macro_n.end_byte].decode("utf-8", errors="replace").strip()
+        if not macro_txt:
+            return ""
+        return macro_txt if macro_txt.endswith("!") else f"{macro_txt}!"
+
+    fn_node = node.child_by_field_name("function") or (node.named_children[0] if node.named_children else None)
+    if fn_node is None:
+        return ""
+    return source_bytes[fn_node.start_byte : fn_node.end_byte].decode("utf-8", errors="replace").strip()
 
 
 def sha256_text(text: str) -> str:
@@ -144,10 +170,7 @@ class TreeSitterAdapter(LanguageAdapter):
         for sub in iter_tree_nodes(node):
             if sub.type not in call_node_types:
                 continue
-            fn_node = sub.child_by_field_name("function") or (sub.named_children[0] if sub.named_children else None)
-            if fn_node is None:
-                continue
-            raw_name = source_bytes[fn_node.start_byte : fn_node.end_byte].decode("utf-8", errors="replace").strip()
+            raw_name = extract_call_target_name(sub, source_bytes)
             if not raw_name:
                 continue
             simple = raw_name.split(".")[-1].split("::")[-1].split("->")[-1].strip()

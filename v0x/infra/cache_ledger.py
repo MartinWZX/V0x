@@ -31,12 +31,24 @@ def _utc_now_iso() -> str:
 class CacheLedger:
     """Deterministic SQLite WAL persistence ledger for sessions, dispatches, receipts, rounds, and test cache."""
 
-    def __init__(self, db_path: Path) -> None:
+    def __init__(self, db_path: Path, *, read_only: bool = False) -> None:
         self.db_path = Path(db_path).resolve(strict=False)
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._init_schema()
+        self.read_only = read_only
+        if not self.read_only:
+            self.db_path.parent.mkdir(parents=True, exist_ok=True)
+            self._init_schema()
 
     def _connect(self) -> sqlite3.Connection:
+        if self.read_only:
+            conn = sqlite3.connect(
+                f"{self.db_path.as_uri()}?mode=ro",
+                uri=True,
+                timeout=5.0,
+                isolation_level=None,
+            )
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA busy_timeout = 5000")
+            return conn
         conn = sqlite3.connect(str(self.db_path), timeout=5.0, isolation_level=None)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA busy_timeout = 5000")
@@ -174,6 +186,8 @@ class CacheLedger:
     @contextmanager
     def write_transaction(self) -> Iterator[sqlite3.Connection]:
         """Acquire a single BEGIN IMMEDIATE write transaction with automatic commit/rollback."""
+        if self.read_only:
+            raise RuntimeError("READ_ONLY_LEDGER")
         conn = self._connect()
         try:
             self._begin_immediate(conn)
@@ -428,6 +442,31 @@ class CacheLedger:
         with self.write_transaction() as tx:
             return _do(tx)
 
+    def cancel_all_pending_for_session(
+        self,
+        session_id: str,
+        *,
+        conn: sqlite3.Connection | None = None,
+    ) -> list[str]:
+        """Cancel all PENDING dispatches belonging to a session (used on abort)."""
+        now = _utc_now_iso()
+        sel_sql = "SELECT dispatch_id FROM dispatches WHERE session_id = ? AND status = ?"
+        sel_params = (session_id, DispatchStatus.PENDING.value)
+
+        def _do(c: sqlite3.Connection) -> list[str]:
+            ids = [str(r["dispatch_id"]) for r in c.execute(sel_sql, sel_params).fetchall()]
+            for did in ids:
+                c.execute(
+                    "UPDATE dispatches SET status = ?, updated_at = ? WHERE dispatch_id = ?",
+                    (DispatchStatus.CANCELLED.value, now, did),
+                )
+            return ids
+
+        if conn is not None:
+            return _do(conn)
+        with self.write_transaction() as tx:
+            return _do(tx)
+
     # ==========================================
     # Table 3: test_cache (strictly overall_passed == True only!)
     # ==========================================
@@ -612,6 +651,7 @@ class CacheLedger:
         session_id: str,
         *,
         limit: int = 200,
+        dispatch_meta: dict[str, Any] | None = None,
         conn: sqlite3.Connection | None = None,
     ) -> list[dict[str, Any]]:
         """Return lightweight dispatch history rows for a session ordered newest-first."""
@@ -630,18 +670,22 @@ class CacheLedger:
                 rows = rc.execute(sql, (session_id, limit)).fetchall()
         out: list[dict[str, Any]] = []
         for r in rows:
+            did = str(r["dispatch_id"])
             pkt = json.loads(r["packet_json"])
+            meta = (dispatch_meta or {}).get(did, {})
+            if not isinstance(meta, dict):
+                meta = {}
             out.append(
                 {
-                    "dispatch_id": str(r["dispatch_id"]),
+                    "dispatch_id": did,
                     "batch_id": str(r["batch_id"]),
                     "round_num": int(r["round_num"]),
                     "agent_role": str(r["agent_role"]),
                     "status": str(r["status"]),
                     "retry_attempt": int(r["retry_attempt"]),
                     "write_mode": pkt.get("write_mode", "read_only"),
-                    "target_entity_id": pkt.get("expected_target_entity_id"),
-                    "test_tier": pkt.get("expected_test_tier"),
+                    "target_entity_id": meta.get("target_entity_id"),
+                    "test_tier": meta.get("tier"),
                     "created_at": str(r["created_at"]),
                     "updated_at": str(r["updated_at"]),
                 }
@@ -675,10 +719,11 @@ class CacheLedger:
                 {
                     "receipt_id": str(r["receipt_id"]),
                     "dispatch_id": str(r["dispatch_id"]),
-                    "command": rec.get("command", []),
+                    "command": str(rec.get("command", "")),
                     "exit_code": rec.get("exit_code"),
                     "timed_out": bool(rec.get("timed_out", False)),
-                    "duration_ms": int(rec.get("duration_ms", 0)),
+                    "ephemeral_files_count": int(rec.get("ephemeral_files_count", 0)),
+                    "output_sha256": str(rec.get("output_sha256", "")),
                     "created_at": str(r["created_at"]),
                 }
             )

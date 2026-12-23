@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 import re
 
 from tree_sitter import Language, Node
@@ -103,7 +102,14 @@ class _BaseCCppAdapter(TreeSitterAdapter):
                         fields[fname] = canonical_node_hash(member, source_bytes, skip_comment_types=self.comment_node_types)
         return fields
 
-    def _extract_method_refs(self, body: Node | None, source_bytes: bytes, class_fields: set[str]) -> list[str]:
+    def _extract_method_refs(
+        self,
+        body: Node | None,
+        source_bytes: bytes,
+        class_fields: set[str],
+        *,
+        collect_all_identifiers: bool = False,
+    ) -> list[str]:
         if body is None:
             return []
         refs: set[str] = set()
@@ -114,9 +120,9 @@ class _BaseCCppAdapter(TreeSitterAdapter):
                 if arg is not None and fld is not None:
                     if source_bytes[arg.start_byte : arg.end_byte].decode("utf-8", errors="replace").strip() == "this":
                         refs.add(source_bytes[fld.start_byte : fld.end_byte].decode("utf-8", errors="replace").strip())
-            elif sub.type == "identifier" and class_fields:
+            elif sub.type == "identifier" and (collect_all_identifiers or class_fields):
                 ident = source_bytes[sub.start_byte : sub.end_byte].decode("utf-8", errors="replace").strip()
-                if ident in class_fields:
+                if collect_all_identifiers or ident in class_fields:
                     refs.add(ident)
         return sorted(refs)
 
@@ -212,10 +218,12 @@ class _BaseCCppAdapter(TreeSitterAdapter):
                             base_id = f"{file_relpath}::{owner_simple}::{mname}"
                             owner_id = f"{file_relpath}::{owner_simple}"
                             fset = local_types[owner_simple]
+                            collect_all = False
                         else:
                             base_id = f"{file_relpath}::({owner_simple}).{mname}"
                             owner_id = f"*::{owner_simple}"
                             fset = set()
+                            collect_all = True
                         entities.append(
                             ExtractedEntity(
                                 entity_id=self._disambiguate_entity_id(base_id, counts),
@@ -230,7 +238,12 @@ class _BaseCCppAdapter(TreeSitterAdapter):
                                 end_byte=stmt.end_byte,
                                 signature=sig,
                                 owner_type_id=owner_id,
-                                referenced_owner_fields=self._extract_method_refs(mbody, normalized, fset),
+                                referenced_owner_fields=self._extract_method_refs(
+                                    mbody,
+                                    normalized,
+                                    fset,
+                                    collect_all_identifiers=collect_all,
+                                ),
                                 called_symbols=self._collect_call_names(stmt, normalized, frozenset({"call_expression"})),
                                 ref_types=[owner_simple],
                             )

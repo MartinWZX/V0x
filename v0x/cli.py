@@ -1,4 +1,4 @@
-"""Minimalist 3-command user facade + 9 hidden protocol/ops commands (12 total)."""
+"""Minimalist 4-command user facade + 9 hidden protocol/ops commands (13 total)."""
 
 from __future__ import annotations
 
@@ -109,7 +109,7 @@ def _root_callback(
 
 
 # ==========================================
-# 3 User-Facing Minimalist Commands
+# 4 User-Facing Minimalist Commands
 # ==========================================
 
 
@@ -402,7 +402,7 @@ def decide_cmd(
 @app.command("publish", hidden=True)
 def publish_cmd(
     milestone_id: str = typer.Option("m0", "--milestone-id", help="Milestone identifier."),
-    tag_name: str = typer.Option("v0.0.1-m0", "--tag-name", help="Semantic Git tag name."),
+    tag_name: str = typer.Option("v0.1.0-m0", "--tag-name", help="Semantic Git tag name."),
     commit_message: str = typer.Option("chore: release milestone", "--commit-message", help="Commit message."),
     summary: str = typer.Option("Milestone release", "--summary", help="Release summary."),
     test_command: Optional[str] = typer.Option(None, "--test-command", help="Override verification test command."),

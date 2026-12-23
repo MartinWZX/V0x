@@ -8,7 +8,7 @@ from pathlib import Path
 import shutil
 import sqlite3
 import uuid
-from typing import Any, Literal, Sequence
+from typing import Any, Literal
 
 from v0x.adapters.registry import AdapterRegistry
 from v0x.core.circuit_breaker import (
@@ -73,11 +73,12 @@ from v0x.engines.diff_engine import (
     compute_structural_diffs,
 )
 from v0x.engines.test_runner import (
-    SandboxError,
+    cleanup_session_sandbox,
     run_sandbox_command as execute_sandbox_command,
     verify_tier_test_report,
 )
 from v0x.engines.visualizer import (
+    VisualizerError,
     render_dual_diff_html,
     render_evolution_timeline_html,
     render_interactive_mindmap_html,
@@ -97,14 +98,15 @@ from v0x.infra.hooks import (
     post_strip_syntax_hook,
     pre_test_slice_hook,
 )
+from v0x.infra.privacy_scanner import scan_paths
 from v0x.infra.worktree_manager import (
     bootstrap_non_git_directory,
     commit_worktree_changes,
     create_worktree,
     ensure_repo_ready_for_session,
-    head_sha,
     release_merge_to_target,
     remove_worktree,
+    reset_worktree_atomic,
 )
 from v0x.prompts.registry import render_prompt_template
 
@@ -134,6 +136,219 @@ _TEST_TIER_ORDER: tuple[TestTier, ...] = (
 )
 
 _PATCH_THRESHOLD_CHARS = 24_000
+_MAP_REDUCE_THRESHOLD_CHARS = 48_000
+_ASSEMBLY_BATCH_THRESHOLD_CHARS = 48_000
+
+
+def _chunk_modules_by_budget(
+    source_files: list[str],
+    source_dir: Path,
+    budget_chars: int,
+) -> list[list[str]]:
+    """Deterministically partition non-empty source modules into budget-bounded chunks."""
+    chunks: list[list[str]] = []
+    cur_chunk: list[str] = []
+    cur_size = 0
+    for rel in sorted(source_files):
+        fp = source_dir / rel
+        size = len(fp.read_text(encoding="utf-8", errors="replace")) if fp.is_file() else 0
+        if cur_chunk and cur_size + size > budget_chars:
+            chunks.append(cur_chunk)
+            cur_chunk = []
+            cur_size = 0
+        cur_chunk.append(rel)
+        cur_size += size
+    if cur_chunk:
+        chunks.append(cur_chunk)
+    return chunks
+
+
+def _extract_target_v0_contract(tier: TestTier, target_id: str, v0_prd: PRDSpec) -> str:
+    """Slice v0 PRDSpec down to ONLY the targeted entity's contract for cold-start Agent 3."""
+    if tier == TestTier.T1_FUNCTION:
+        for mod in v0_prd.modules:
+            for fn in mod.functions:
+                if fn.entity_id == target_id:
+                    return json.dumps(
+                        {
+                            "module": mod.entity_id,
+                            "function": fn.model_dump(mode="json"),
+                            "boundaries": v0_prd.boundaries.model_dump(mode="json"),
+                        },
+                        indent=2,
+                        ensure_ascii=False,
+                    )
+            for tc in mod.types:
+                for m in tc.methods:
+                    if m.entity_id == target_id:
+                        return json.dumps(
+                            {
+                                "module": mod.entity_id,
+                                "type": tc.name,
+                                "method": m.model_dump(mode="json"),
+                                "boundaries": v0_prd.boundaries.model_dump(mode="json"),
+                            },
+                            indent=2,
+                            ensure_ascii=False,
+                        )
+    elif tier == TestTier.T2_TYPE_CONTAINER:
+        for mod in v0_prd.modules:
+            for tc in mod.types:
+                if tc.entity_id == target_id:
+                    return json.dumps(
+                        {
+                            "module": mod.entity_id,
+                            "type_container": tc.model_dump(mode="json"),
+                            "boundaries": v0_prd.boundaries.model_dump(mode="json"),
+                        },
+                        indent=2,
+                        ensure_ascii=False,
+                    )
+    elif tier == TestTier.T3_CROSS_MODULE:
+        flow_id = target_id[len("flow::") :] if target_id.startswith("flow::") else target_id
+        for flow in v0_prd.cross_module_flows:
+            if flow.flow_id == flow_id:
+                return json.dumps(
+                    {
+                        "cross_module_flow": flow.model_dump(mode="json"),
+                        "boundaries": v0_prd.boundaries.model_dump(mode="json"),
+                    },
+                    indent=2,
+                    ensure_ascii=False,
+                )
+    elif tier == TestTier.T4_MODULE:
+        for mod in v0_prd.modules:
+            if mod.entity_id == target_id:
+                return json.dumps(
+                    {
+                        "module": mod.model_dump(mode="json"),
+                        "boundaries": v0_prd.boundaries.model_dump(mode="json"),
+                    },
+                    indent=2,
+                    ensure_ascii=False,
+                )
+    return json.dumps(
+        {
+            "project_name": v0_prd.project_name,
+            "business_goal": v0_prd.business_goal,
+            "boundaries": v0_prd.boundaries.model_dump(mode="json"),
+            "e2e_acceptance_scenarios": list(v0_prd.e2e_acceptance_scenarios),
+            "modules": [m.entity_id for m in v0_prd.modules],
+        },
+        indent=2,
+        ensure_ascii=False,
+    )
+
+
+def _build_agent_5_comparison_payload(v0_prd: PRDSpec, vn_prd: PRDSpec) -> str:
+    """Build side-by-side v0 vs vn entity pairs plus compressed vn summary and v0 boundaries."""
+    vn_mods = {m.entity_id: m for m in vn_prd.modules}
+    vn_types: dict[str, Any] = {}
+    vn_funcs: dict[str, Any] = {}
+    for m in vn_prd.modules:
+        for tc in m.types:
+            vn_types[tc.entity_id] = tc
+            for meth in tc.methods:
+                vn_funcs[meth.entity_id] = meth
+        for fn in m.functions:
+            vn_funcs[fn.entity_id] = fn
+
+    pairs_payload: list[dict[str, Any]] = []
+    for mod in v0_prd.modules:
+        vm = vn_mods.get(mod.entity_id)
+        pairs_payload.append(
+            {
+                "entity_id": mod.entity_id,
+                "kind": "module",
+                "v0": {
+                    "responsibility": mod.responsibility,
+                    "dependencies": list(mod.dependencies),
+                },
+                "vn": (
+                    {
+                        "responsibility": vm.responsibility,
+                        "dependencies": list(vm.dependencies),
+                    }
+                    if vm is not None
+                    else "ABSENT"
+                ),
+            }
+        )
+        for tc in mod.types:
+            vt = vn_types.get(tc.entity_id)
+            pairs_payload.append(
+                {
+                    "entity_id": tc.entity_id,
+                    "kind": "type_container",
+                    "v0": {"kind": tc.kind, "responsibility": tc.responsibility},
+                    "vn": (
+                        {"kind": vt.kind, "responsibility": vt.responsibility}
+                        if vt is not None
+                        else "ABSENT"
+                    ),
+                }
+            )
+            for meth in tc.methods:
+                vf = vn_funcs.get(meth.entity_id)
+                pairs_payload.append(
+                    {
+                        "entity_id": meth.entity_id,
+                        "kind": "method",
+                        "v0": {
+                            "signature": meth.signature,
+                            "responsibility": meth.responsibility,
+                            "inputs_contract": list(meth.inputs_contract),
+                            "outputs_contract": list(meth.outputs_contract),
+                            "calls": list(meth.calls),
+                        },
+                        "vn": (
+                            {
+                                "signature": vf.signature,
+                                "responsibility": vf.responsibility,
+                                "inputs_contract": list(vf.inputs_contract),
+                                "outputs_contract": list(vf.outputs_contract),
+                                "calls": list(vf.calls),
+                            }
+                            if vf is not None
+                            else "ABSENT"
+                        ),
+                    }
+                )
+        for fn in mod.functions:
+            vf = vn_funcs.get(fn.entity_id)
+            pairs_payload.append(
+                {
+                    "entity_id": fn.entity_id,
+                    "kind": "function",
+                    "v0": {
+                        "signature": fn.signature,
+                        "responsibility": fn.responsibility,
+                        "inputs_contract": list(fn.inputs_contract),
+                        "outputs_contract": list(fn.outputs_contract),
+                        "calls": list(fn.calls),
+                    },
+                    "vn": (
+                        {
+                            "signature": vf.signature,
+                            "responsibility": vf.responsibility,
+                            "inputs_contract": list(vf.inputs_contract),
+                            "outputs_contract": list(vf.outputs_contract),
+                            "calls": list(vf.calls),
+                        }
+                        if vf is not None
+                        else "ABSENT"
+                    ),
+                }
+            )
+
+    return (
+        "V0_VS_VN_ENTITY_PAIRS:\n"
+        + json.dumps(pairs_payload, indent=2, ensure_ascii=False)
+        + "\n\nCOMPRESSED_VN_SUMMARY:\n"
+        + build_compressed_vn_summary(vn_prd)
+        + "\n\nV0_BOUNDARIES:\n"
+        + v0_prd.boundaries.model_dump_json(indent=2)
+    )
 
 
 class StateMachineError(RuntimeError):
@@ -331,10 +546,15 @@ class V0xStateMachine:
             "paused_dispatch_id": None,
             "paused_failure_log": "",
             "pending_override_instructions": None,
+            "map_collected_modules": {},
+            "assembly_batches": [],
+            "assembly_batch_index": 0,
+            "assembly_mindmap_nodes": [],
         }
 
         hook_results: list[HookExecutionResult] = []
         dispatches: list[SubAgentDispatchPacket] = []
+        init_sub_phase: str | None = None
 
         if resolved_mode == "greenfield":
             next_state = SessionState.REFINING_DECOMPOSING
@@ -374,7 +594,7 @@ class V0xStateMachine:
                 set(strip_res.source_files) | set(strip_res.static_asset_files)
             )
             next_state = SessionState.BROWNFIELD_REVERSING
-            pkt = self._build_agent_1c_dispatch(
+            dispatches, init_sub_phase = self._build_agent_1c_dispatches(
                 sid=sid,
                 mode=resolved_mode,
                 payload=payload,
@@ -382,7 +602,6 @@ class V0xStateMachine:
                 bf_ast=bf_ast,
                 strip_res=strip_res,
             )
-            dispatches.append(pkt)
 
         with self.ledger.write_transaction() as tx:
             self.ledger.upsert_session(
@@ -391,7 +610,7 @@ class V0xStateMachine:
                 target_branch=target_branch,
                 base_target_sha=base_target_sha,
                 current_state=next_state,
-                sub_phase=None,
+                sub_phase=init_sub_phase,
                 paused_from_state=None,
                 paused_from_sub_phase=None,
                 round_num=0,
@@ -477,6 +696,24 @@ class V0xStateMachine:
             target_branch = str(row["target_branch"])
 
             if decision.action == "abort":
+                cancelled = self.ledger.cancel_all_pending_for_session(session_id, conn=tx)
+                if payload.get("release_worktree_rel"):
+                    remove_worktree(
+                        self.project_root,
+                        self.project_root / payload["release_worktree_rel"],
+                        branch_name=payload.get("release_branch"),
+                    )
+                    payload["release_worktree_rel"] = None
+                    payload["release_branch"] = None
+                if payload.get("dev_worktree_rel"):
+                    remove_worktree(
+                        self.project_root,
+                        self.project_root / payload["dev_worktree_rel"],
+                        branch_name=payload.get("dev_branch"),
+                    )
+                    payload["dev_worktree_rel"] = None
+                    payload["dev_branch"] = None
+                cleanup_session_sandbox(self.project_root, session_id)
                 new_seq = state_seq + 1
                 self.ledger.upsert_session(
                     session_id=session_id,
@@ -497,6 +734,7 @@ class V0xStateMachine:
                     accepted=True,
                     current_state=SessionState.ABORTED,
                     state_seq=new_seq,
+                    cancelled_dispatch_ids=cancelled,
                 )
 
             if cur_state == SessionState.AWAITING_HUMAN_REFINEMENT:
@@ -647,7 +885,74 @@ class V0xStateMachine:
     ) -> ArtifactSubmissionResult:
         sid = row["session_id"]
         mode = row["mode"]
-        if isinstance(parsed, PRDSpec):
+        if isinstance(parsed, ModuleReverseOutput):
+            collected = payload.setdefault("map_collected_modules", {})
+            collected[parsed.chunk_id] = [m.model_dump(mode="json") for m in parsed.modules]
+            remaining = [
+                p
+                for p in self.ledger.list_pending_dispatches(sid, batch_id=packet.batch_id, conn=tx)
+                if p.dispatch_id != packet.dispatch_id
+            ]
+            if remaining:
+                return self._accept_and_transition(
+                    tx=tx,
+                    row=row,
+                    payload=payload,
+                    dispatch_id=packet.dispatch_id,
+                    next_state=SessionState.BROWNFIELD_REVERSING,
+                    sub_phase="map_modules",
+                    next_dispatches=[],
+                    pending_in_batch_count=len(remaining),
+                )
+            bf_pure_dir = self.project_root / payload["brownfield_pure_rel"]
+            bf_ast = index_repository_ast(bf_pure_dir, registry=self.registry)
+            all_mods = [
+                m
+                for cid in sorted(collected.keys())
+                for m in collected[cid]
+            ]
+            reduce_pkt = self._build_agent_1c_reduce_dispatch(
+                sid=sid,
+                mode=mode,
+                payload=payload,
+                bf_ast=bf_ast,
+                mapped_modules_json=all_mods,
+            )
+            return self._accept_and_transition(
+                tx=tx,
+                row=row,
+                payload=payload,
+                dispatch_id=packet.dispatch_id,
+                next_state=SessionState.BROWNFIELD_REVERSING,
+                sub_phase="reduce_prd",
+                next_dispatches=[reduce_pkt],
+            )
+        if isinstance(parsed, PRDSynthesisOutput):
+            collected = payload.get("map_collected_modules", {})
+            mapped_modules = [
+                ModuleSpec.model_validate(m)
+                for cid in sorted(collected.keys())
+                for m in collected[cid]
+            ]
+            try:
+                baseline_prd = reduce_reverse_prd(
+                    parsed,
+                    mapped_modules,
+                    version_tag="baseline",
+                    source_mode=mode,
+                    pure_static_assets=payload.get("current_static_assets", []),
+                )
+            except Exception as exc:
+                return self._reject_dispatch(
+                    tx=tx,
+                    row=row,
+                    payload=payload,
+                    packet=packet,
+                    errors=[str(exc)],
+                    hook_results=[],
+                )
+            payload["map_collected_modules"] = {}
+        elif isinstance(parsed, PRDSpec):
             baseline_prd = parsed.model_copy(
                 update={
                     "required_static_assets": sorted(
@@ -665,13 +970,18 @@ class V0xStateMachine:
         payload["target_languages"] = list(baseline_prd.target_languages)
 
         base_mm_rel = f".v0x/sessions/{sid}/mindmap_baseline.html"
-        render_prd_v0_mindmap_html(
-            baseline_prd.project_name,
-            baseline_prd,
-            self.project_root / base_mm_rel,
-            repo_root=self.project_root,
-            version_label="Baseline PRD (Agent 1C)",
-        )
+        try:
+            render_prd_v0_mindmap_html(
+                baseline_prd.project_name,
+                baseline_prd,
+                self.project_root / base_mm_rel,
+                repo_root=self.project_root,
+                version_label="Baseline PRD (Agent 1C)",
+            )
+        except VisualizerError as exc:
+            return self._reject_dispatch(
+                tx=tx, row=row, payload=payload, packet=packet, errors=[f"{exc.code}: {exc.message}"], hook_results=[]
+            )
         payload["baseline_mindmap_relpath"] = base_mm_rel
         if base_mm_rel not in payload["audit_history"]:
             payload["audit_history"].append(base_mm_rel)
@@ -765,15 +1075,20 @@ class V0xStateMachine:
             is_converged=False,
         )
         vis_rel = f".v0x/sessions/{sid}/dual_diff_draft_{draft_round}.html"
-        render_dual_diff_html(dd, self.project_root / vis_rel, repo_root=self.project_root)
         draft_mm_rel = f".v0x/sessions/{sid}/mindmap_draft_{draft_round}.html"
-        render_prd_v0_mindmap_html(
-            proposed.project_name,
-            proposed,
-            self.project_root / draft_mm_rel,
-            repo_root=self.project_root,
-            version_label=f"PRD {proposed.version_tag} ({score}/100)",
-        )
+        try:
+            render_dual_diff_html(dd, self.project_root / vis_rel, repo_root=self.project_root)
+            render_prd_v0_mindmap_html(
+                proposed.project_name,
+                proposed,
+                self.project_root / draft_mm_rel,
+                repo_root=self.project_root,
+                version_label=f"PRD {proposed.version_tag} ({score}/100)",
+            )
+        except VisualizerError as exc:
+            return self._reject_dispatch(
+                tx=tx, row=row, payload=payload, packet=packet, errors=[f"{exc.code}: {exc.message}"], hook_results=[]
+            )
         payload["latest_visual_report_relpath"] = vis_rel
         payload["latest_draft_mindmap_relpath"] = draft_mm_rel
         if vis_rel not in payload["audit_history"]:
@@ -1286,7 +1601,7 @@ class V0xStateMachine:
                 )
 
         # All T1..T4 tiers passed -> enter REVERSING_VN (Agent 4)
-        pkt_a4 = self._build_agent_4_dispatch(
+        dispatches_a4, sub_phase_a4 = self._build_agent_4_dispatches(
             sid=sid,
             round_num=round_num,
             payload=payload,
@@ -1299,7 +1614,8 @@ class V0xStateMachine:
             payload=payload,
             dispatch_id=accepted_dispatch_id,
             next_state=SessionState.REVERSING_VN,
-            next_dispatches=[pkt_a4],
+            sub_phase=sub_phase_a4,
+            next_dispatches=dispatches_a4,
             round_num=round_num,
             hook_results=hooks,
         )
@@ -1418,18 +1734,83 @@ class V0xStateMachine:
         sid = row["session_id"]
         round_num = int(row["round_num"])
         v0_prd = PRDSpec.model_validate(payload["v0_prd"])
-        if not isinstance(parsed, PRDSpec):
+        if isinstance(parsed, ModuleReverseOutput):
+            collected = payload.setdefault("map_collected_modules", {})
+            collected[parsed.chunk_id] = [m.model_dump(mode="json") for m in parsed.modules]
+            remaining = [
+                p
+                for p in self.ledger.list_pending_dispatches(sid, batch_id=packet.batch_id, conn=tx)
+                if p.dispatch_id != packet.dispatch_id
+            ]
+            if remaining:
+                return self._accept_and_transition(
+                    tx=tx,
+                    row=row,
+                    payload=payload,
+                    dispatch_id=packet.dispatch_id,
+                    next_state=SessionState.REVERSING_VN,
+                    sub_phase="map_modules",
+                    next_dispatches=[],
+                    round_num=round_num,
+                    pending_in_batch_count=len(remaining),
+                )
+            pure_dir = self.project_root / payload["current_pure_rel"]
+            ast_idx = index_repository_ast(pure_dir, registry=self.registry)
+            all_mods = [
+                m
+                for cid in sorted(collected.keys())
+                for m in collected[cid]
+            ]
+            reduce_pkt = self._build_agent_4_reduce_dispatch(
+                sid=sid,
+                round_num=round_num,
+                payload=payload,
+                ast_idx=ast_idx,
+                mapped_modules_json=all_mods,
+            )
+            return self._accept_and_transition(
+                tx=tx,
+                row=row,
+                payload=payload,
+                dispatch_id=packet.dispatch_id,
+                next_state=SessionState.REVERSING_VN,
+                sub_phase="reduce_prd",
+                next_dispatches=[reduce_pkt],
+                round_num=round_num,
+            )
+        if isinstance(parsed, PRDSynthesisOutput):
+            collected = payload.get("map_collected_modules", {})
+            mapped_modules = [
+                ModuleSpec.model_validate(m)
+                for cid in sorted(collected.keys())
+                for m in collected[cid]
+            ]
+            try:
+                vn_prd = reduce_reverse_prd(
+                    parsed,
+                    mapped_modules,
+                    version_tag=f"v{round_num}",
+                    source_mode="reverse_engineered",
+                    pure_static_assets=payload.get("current_static_assets", []),
+                )
+            except Exception as exc:
+                return self._reject_dispatch(
+                    tx=tx, row=row, payload=payload, packet=packet, errors=[str(exc)], hook_results=[]
+                )
+            payload["map_collected_modules"] = {}
+        elif isinstance(parsed, PRDSpec):
+            vn_prd = parsed.model_copy(
+                update={
+                    "required_static_assets": sorted(
+                        set(payload.get("current_static_assets", [])) - {m.entity_id for m in parsed.modules}
+                    )
+                }
+            )
+        else:
             return self._reject_dispatch(
                 tx=tx, row=row, payload=payload, packet=packet, errors=["Expected PRDSpec from Agent 4"], hook_results=[]
             )
 
-        vn_prd = parsed.model_copy(
-            update={
-                "required_static_assets": sorted(
-                    set(payload.get("current_static_assets", [])) - {m.entity_id for m in parsed.modules}
-                )
-            }
-        )
         prev_vn = (
             PRDSpec.model_validate(payload["current_vn_prd"])
             if payload.get("current_vn_prd")
@@ -1462,7 +1843,12 @@ class V0xStateMachine:
             is_converged=False,
         )
         vis_rel = f".v0x/sessions/{sid}/dual_diff_round_{round_num}.html"
-        render_dual_diff_html(dd, self.project_root / vis_rel, repo_root=self.project_root)
+        try:
+            render_dual_diff_html(dd, self.project_root / vis_rel, repo_root=self.project_root)
+        except VisualizerError as exc:
+            return self._reject_dispatch(
+                tx=tx, row=row, payload=payload, packet=packet, errors=[f"{exc.code}: {exc.message}"], hook_results=[]
+            )
         payload["latest_visual_report_relpath"] = vis_rel
         if vis_rel not in payload["audit_history"]:
             payload["audit_history"].append(vis_rel)
@@ -1517,6 +1903,7 @@ class V0xStateMachine:
                 )
 
         if vertical_diffs:
+            payload["vertical_structural_diffs"] = [d.model_dump(mode="json") for d in vertical_diffs]
             return self._handle_round_failure_or_patch(
                 tx=tx,
                 row=row,
@@ -1546,6 +1933,20 @@ class V0xStateMachine:
         ct_hash = compute_contract_hash(TestTier.T5_PROJECT_E2E, target_id, v0_prd)
         slice_res = pre_test_slice_hook(pure_dir, TestTier.T5_PROJECT_E2E, target_id, ast_idx, v0_prd)
         self._bump_hook_count(payload, "Hook2")
+        if not slice_res.hook_result.passed:
+            return self._handle_round_failure_or_patch(
+                tx=tx,
+                row=row,
+                payload=payload,
+                round_num=round_num,
+                stage_rank=STAGE_PRECHECK,
+                failed_tier=TestTier.T5_PROJECT_E2E,
+                failed_entity_ids=[target_id],
+                vertical_diffs=[],
+                hooks=[slice_res.hook_result],
+                accepted_dispatch_id=packet.dispatch_id,
+                extra_actions=slice_res.hook_result.blocked_items,
+            )
 
         pkt_t5 = self._build_agent_3_dispatch(
             sid=sid,
@@ -1678,19 +2079,47 @@ class V0xStateMachine:
         payload["release_base_sha"] = rel_wt.base_sha
 
         assigned_sources = sorted(m.file_path for m in v0_prd.modules)
-        pkt_a7 = self._build_agent_7_dispatch(
-            sid=sid,
-            round_num=round_num,
-            payload=payload,
-            v0_prd=v0_prd,
-            assigned_sources=assigned_sources,
+        total_chars = sum(
+            len((pure_final_dir / rel).read_text(encoding="utf-8", errors="replace"))
+            for rel in assigned_sources
+            if (pure_final_dir / rel).is_file()
         )
+        if total_chars > _ASSEMBLY_BATCH_THRESHOLD_CHARS and len(assigned_sources) >= 2:
+            batches = _chunk_modules_by_budget(assigned_sources, pure_final_dir, _ASSEMBLY_BATCH_THRESHOLD_CHARS)
+            payload["assembly_batches"] = batches
+            payload["assembly_batch_index"] = 0
+            payload["assembly_mindmap_nodes"] = []
+            sub_phase = f"annotate_batch:0/{len(batches)}"
+            pkt_a7 = self._build_agent_7_dispatch(
+                sid=sid,
+                round_num=round_num,
+                payload=payload,
+                v0_prd=v0_prd,
+                assigned_sources=batches[0],
+                assembly_mode="annotate_batch",
+                chunk_id="batch-0",
+            )
+        else:
+            payload["assembly_batches"] = []
+            payload["assembly_batch_index"] = 0
+            payload["assembly_mindmap_nodes"] = []
+            sub_phase = "single_shot"
+            pkt_a7 = self._build_agent_7_dispatch(
+                sid=sid,
+                round_num=round_num,
+                payload=payload,
+                v0_prd=v0_prd,
+                assigned_sources=assigned_sources,
+                assembly_mode="single_shot",
+                chunk_id="chunk-0",
+            )
         return self._accept_and_transition(
             tx=tx,
             row=row,
             payload=payload,
             dispatch_id=accepted_dispatch_id,
             next_state=SessionState.ASSEMBLING_FINAL,
+            sub_phase=sub_phase,
             next_dispatches=[pkt_a7],
             round_num=round_num,
         )
@@ -1743,16 +2172,76 @@ class V0xStateMachine:
                 hook_results=[h4],
             )
 
+        if assembly_mode == "annotate_batch" and isinstance(parsed, AnnotationBatchOutput):
+            new_sha = commit_worktree_changes(
+                rel_wt,
+                f"docs(v0x): annotate batch {parsed.chunk_id}",
+            )
+            payload["release_base_sha"] = new_sha
+            payload.setdefault("assembly_mindmap_nodes", []).extend(
+                n.model_dump(mode="json") for n in parsed.mindmap_nodes
+            )
+            batches = list(payload.get("assembly_batches") or [])
+            next_idx = int(payload.get("assembly_batch_index", 0)) + 1
+            payload["assembly_batch_index"] = next_idx
+            if next_idx < len(batches):
+                next_pkt = self._build_agent_7_dispatch(
+                    sid=sid,
+                    round_num=round_num,
+                    payload=payload,
+                    v0_prd=v0_prd,
+                    assigned_sources=batches[next_idx],
+                    assembly_mode="annotate_batch",
+                    chunk_id=f"batch-{next_idx}",
+                )
+                return self._accept_and_transition(
+                    tx=tx,
+                    row=row,
+                    payload=payload,
+                    dispatch_id=packet.dispatch_id,
+                    next_state=SessionState.ASSEMBLING_FINAL,
+                    sub_phase=f"annotate_batch:{next_idx}/{len(batches)}",
+                    next_dispatches=[next_pkt],
+                    round_num=round_num,
+                    hook_results=[h4],
+                )
+            docs_pkt = self._build_agent_7_dispatch(
+                sid=sid,
+                round_num=round_num,
+                payload=payload,
+                v0_prd=v0_prd,
+                assigned_sources=sorted(m.file_path for m in v0_prd.modules),
+                assembly_mode="finalize_docs",
+                chunk_id="finalize-docs",
+            )
+            return self._accept_and_transition(
+                tx=tx,
+                row=row,
+                payload=payload,
+                dispatch_id=packet.dispatch_id,
+                next_state=SessionState.ASSEMBLING_FINAL,
+                sub_phase="finalize_docs",
+                next_dispatches=[docs_pkt],
+                round_num=round_num,
+                hook_results=[h4],
+            )
+
         # Deterministically publish COMPLETE visual audit suite inside release-final worktree:
         # 1) draft_diffs/dual_diff_draft_*.html (Upper-Half PRD refinement diffs)
         # 2) v0_prd_mindmap.html (100% Locked PRD v0 Blueprint Mindmap)
         # 3) code_rounds/dual_diff_round_*.html + dual_diff_vn_final.html (Lower-Half code loop & vn converged diff)
         # 4) mindmap.html (Final Converged vn Interactive SVG Mindmap with PRD v0 root, submodules, modules, functions & globals)
         # 5) index.html (Full-Lifecycle Visual Evolution Dashboard)
-        final_ast = index_repository_ast(rel_wt, registry=self.registry, explicit_files=assigned_sources)
-        mindmap_nodes: list[MindmapNodeMeta] = (
-            list(parsed.mindmap_nodes) if isinstance(parsed, (FinalAssemblyOutput, AnnotationBatchOutput)) else []
-        )
+        all_sources = sorted(m.file_path for m in v0_prd.modules)
+        final_ast = index_repository_ast(rel_wt, registry=self.registry, explicit_files=all_sources)
+        if isinstance(parsed, DocsSynthesisOutput):
+            mindmap_nodes = [
+                MindmapNodeMeta.model_validate(n) for n in payload.get("assembly_mindmap_nodes", [])
+            ]
+        elif isinstance(parsed, (FinalAssemblyOutput, AnnotationBatchOutput)):
+            mindmap_nodes = list(parsed.mindmap_nodes)
+        else:
+            mindmap_nodes = []
         audit_subdir = "docs/bootstrap_audit" if mode == "self_bootstrap" else "docs/v0x_audit"
         audit_dir = rel_wt / audit_subdir
         draft_dir = audit_dir / "draft_diffs"
@@ -1824,7 +2313,7 @@ class V0xStateMachine:
                     "href": f"code_rounds/{vn_final_src.name}",
                     "badge": "CONVERGED 7/7",
                     "badge_cls": "ok",
-                    "summary": f"Zero vertical diffs vs v0; all T1-T5 tests and 100% semantic/signature checks passed.",
+                    "summary": "Zero vertical diffs vs v0; all T1-T5 tests and 100% semantic/signature checks passed.",
                 }
             )
 
@@ -1837,46 +2326,55 @@ class V0xStateMachine:
         }
 
         v0_pub_rel = f"{audit_subdir}/v0_prd_mindmap.html"
-        render_prd_v0_mindmap_html(
-            v0_prd.project_name,
-            v0_prd,
-            rel_wt / v0_pub_rel,
-            repo_root=rel_wt,
-            audit_links={**base_links, "current_page": "v0_mindmap"},
-        )
-
         mindmap_rel = f"{audit_subdir}/mindmap.html"
-        render_interactive_mindmap_html(
-            v0_prd.project_name,
-            v0_prd,
-            mindmap_nodes,
-            final_ast,
-            workspace_root=rel_wt,
-            output_path=rel_wt / mindmap_rel,
-            repo_root=rel_wt,
-            audit_links={**base_links, "current_page": "vn_mindmap"},
-            version_label=f"Final v{round_num} Architecture",
-        )
-
         hits = int(payload.get("post_round_1_cache_hits", 0))
         total = int(payload.get("post_round_1_total_checks", 0))
         ratio = 0.0 if total == 0 else (hits / total)
-        render_evolution_timeline_html(
-            v0_prd.project_name,
-            mode,
-            sid,
-            {
-                "total_rounds": round_num,
-                "cache_hit_ratio": ratio,
-                "modules_count": len(v0_prd.modules),
-                "draft_diffs": published_drafts,
-                "v0_mindmap": "v0_prd_mindmap.html",
-                "code_rounds": published_rounds,
-                "vn_mindmap": "mindmap.html",
-            },
-            rel_wt / f"{audit_subdir}/index.html",
-            repo_root=rel_wt,
-        )
+        try:
+            render_prd_v0_mindmap_html(
+                v0_prd.project_name,
+                v0_prd,
+                rel_wt / v0_pub_rel,
+                repo_root=rel_wt,
+                audit_links={**base_links, "current_page": "v0_mindmap"},
+            )
+            render_interactive_mindmap_html(
+                v0_prd.project_name,
+                v0_prd,
+                mindmap_nodes,
+                final_ast,
+                workspace_root=rel_wt,
+                output_path=rel_wt / mindmap_rel,
+                repo_root=rel_wt,
+                audit_links={**base_links, "current_page": "vn_mindmap"},
+                version_label=f"Final v{round_num} Architecture",
+            )
+            render_evolution_timeline_html(
+                v0_prd.project_name,
+                mode,
+                sid,
+                {
+                    "total_rounds": round_num,
+                    "cache_hit_ratio": ratio,
+                    "modules_count": len(v0_prd.modules),
+                    "draft_diffs": published_drafts,
+                    "v0_mindmap": "v0_prd_mindmap.html",
+                    "code_rounds": published_rounds,
+                    "vn_mindmap": "mindmap.html",
+                },
+                rel_wt / f"{audit_subdir}/index.html",
+                repo_root=rel_wt,
+            )
+        except VisualizerError as exc:
+            reset_worktree_atomic(rel_wt, payload["release_branch"], payload["release_base_sha"])
+            return self._reject_dispatch(
+                tx=tx,
+                row=row,
+                payload=payload,
+                packet=packet,
+                errors=[f"{exc.code}: {exc.message}"],
+                hook_results=[h4],
+            )
 
         payload["final_mindmap_relpath"] = mindmap_rel
         payload["latest_visual_report_relpath"] = mindmap_rel
@@ -1901,6 +2399,29 @@ class V0xStateMachine:
             audit_json_path = rel_wt / f"{audit_subdir}/bootstrap_audit_report.json"
             audit_json_path.write_text(audit_rep.model_dump_json(indent=2) + "\n", encoding="utf-8")
 
+        # Privacy self-check across ALL published audit files before committing
+        audit_relpaths = sorted(
+            p.relative_to(rel_wt).as_posix()
+            for p in audit_dir.rglob("*")
+            if p.is_file() and not p.is_symlink()
+        )
+        if audit_relpaths:
+            audit_priv = scan_paths(rel_wt, audit_relpaths)
+            if not audit_priv.passed:
+                errs = [
+                    f"PRIVACY_VIOLATION[{v.category}]: {v.file_relpath}:{v.line_number or 0}"
+                    for v in audit_priv.violations
+                ]
+                reset_worktree_atomic(rel_wt, payload["release_branch"], payload["release_base_sha"])
+                return self._reject_dispatch(
+                    tx=tx,
+                    row=row,
+                    payload=payload,
+                    packet=packet,
+                    errors=errs,
+                    hook_results=[h4],
+                )
+
         commit_worktree_changes(rel_wt, "docs(v0x): finalize assembly, docs, and interactive mindmap")
 
         # OS-locked 3-set algebra release-merge into target_branch
@@ -1915,6 +2436,14 @@ class V0xStateMachine:
             run_regression_tests=(mode != "greenfield"),
         )
         if not merge_res.success:
+            if payload.get("release_worktree_rel"):
+                remove_worktree(
+                    self.project_root,
+                    self.project_root / payload["release_worktree_rel"],
+                    branch_name=payload.get("release_branch"),
+                )
+                payload["release_worktree_rel"] = None
+                payload["release_branch"] = None
             payload["paused_reason"] = "RELEASE_MERGE_REGRESSION_FAILED"
             payload["paused_failure_log"] = merge_res.failure_log
             return self._accept_and_transition(
@@ -1931,19 +2460,24 @@ class V0xStateMachine:
                 human_decision_prompt=f"release-merge regression tests failed: {merge_res.failure_log[:500]}",
             )
 
-        # Clean up temporary session worktrees after successful --ff-only merge
+        # Clean up temporary session worktrees & external sandbox after successful --ff-only merge
         if payload.get("release_worktree_rel"):
             remove_worktree(
                 self.project_root,
                 self.project_root / payload["release_worktree_rel"],
                 branch_name=payload.get("release_branch"),
             )
+            payload["release_worktree_rel"] = None
+            payload["release_branch"] = None
         if payload.get("dev_worktree_rel"):
             remove_worktree(
                 self.project_root,
                 self.project_root / payload["dev_worktree_rel"],
                 branch_name=payload.get("dev_branch"),
             )
+            payload["dev_worktree_rel"] = None
+            payload["dev_branch"] = None
+        cleanup_session_sandbox(self.project_root, sid)
 
         return self._accept_and_transition(
             tx=tx,
@@ -2248,7 +2782,12 @@ class V0xStateMachine:
 
         for pkt in next_dispatches:
             if pkt.write_mode != "read_only":
-                self.broker.assert_single_writer_available(sid, pkt.execution_workspace_relpath, tx)
+                self.broker.assert_single_writer_available(
+                    sid,
+                    pkt.execution_workspace_relpath,
+                    tx,
+                    exclude_dispatch_id=dispatch_id,
+                )
 
         self.ledger.upsert_session(
             session_id=sid,
@@ -2376,6 +2915,7 @@ class V0xStateMachine:
         )
         self.ledger.update_dispatch_status(packet.dispatch_id, DispatchStatus.REJECTED_RETRYABLE, conn=tx)
         self.ledger.insert_dispatch(retry_pkt, conn=tx)
+        pending_count = len(self.ledger.list_pending_dispatches(sid, batch_id=packet.batch_id, conn=tx))
 
         res = ArtifactSubmissionResult(
             session_id=sid,
@@ -2384,7 +2924,7 @@ class V0xStateMachine:
             accepted=False,
             current_state=cur_state,
             state_seq=new_seq,
-            pending_in_batch_count=1,
+            pending_in_batch_count=pending_count,
             validation_errors=errors,
             hook_results=hook_results,
             next_dispatches=[retry_pkt],
@@ -2404,6 +2944,127 @@ class V0xStateMachine:
     def _bump_hook_count(self, payload: dict[str, Any], name: str) -> None:
         counts = payload.setdefault("hooks_triggered_counts", {})
         counts[name] = int(counts.get(name, 0)) + 1
+
+    def _build_agent_1c_dispatches(
+        self,
+        *,
+        sid: str,
+        mode: str,
+        payload: dict[str, Any],
+        bf_pure_dir: Path,
+        bf_ast: ASTIndex,
+        strip_res: StripResult,
+    ) -> tuple[list[SubAgentDispatchPacket], str | None]:
+        non_empty_sources = [
+            rel for rel in strip_res.source_files if rel not in bf_ast.empty_package_markers
+        ]
+        total_chars = sum(
+            len((bf_pure_dir / rel).read_text(encoding="utf-8", errors="replace"))
+            for rel in non_empty_sources
+            if (bf_pure_dir / rel).is_file()
+        )
+        if total_chars > _MAP_REDUCE_THRESHOLD_CHARS and len(non_empty_sources) >= 2:
+            chunks = _chunk_modules_by_budget(non_empty_sources, bf_pure_dir, _MAP_REDUCE_THRESHOLD_CHARS)
+            batch_id = _new_id("b-1c-map")
+            payload["map_collected_modules"] = {}
+            pkts: list[SubAgentDispatchPacket] = []
+            skel_lines = [
+                f"{eid} ({fp.entity_type}, {fp.language}, {fp.visibility}) -> {fp.direct_downstream_ids}"
+                for eid, fp in sorted(bf_ast.entities.items())
+                if not fp.is_empty_package_marker
+            ]
+            for idx_c, chunk_files in enumerate(chunks):
+                chunk_id = f"chunk-{idx_c}"
+                did = _new_id("d-1c")
+                src_parts = [
+                    f"=== {rel} ===\n{(bf_pure_dir / rel).read_text(encoding='utf-8', errors='replace')}"
+                    for rel in chunk_files
+                ]
+                sys_p, usr_p = render_prompt_template(
+                    SubAgentRole.AGENT_1C_BROWNFIELD_REVERSE,
+                    {
+                        "reverse_mode": "map_module",
+                        "chunk_id": chunk_id,
+                        "expected_source_mode": mode,
+                        "target_languages": ", ".join(payload["target_languages"]),
+                        "repo_tree": "\n".join(strip_res.source_files + strip_res.static_asset_files),
+                        "ast_symbol_summary": "\n".join(skel_lines),
+                        "payload_content": "\n\n".join(src_parts),
+                    },
+                )
+                payload["dispatch_meta"][did] = {
+                    "expected_chunk_id": chunk_id,
+                    "assigned_module_ids": list(chunk_files),
+                    "expected_source_mode": mode,
+                }
+                pkts.append(
+                    SubAgentDispatchPacket(
+                        dispatch_id=did,
+                        batch_id=batch_id,
+                        session_id=sid,
+                        round_num=0,
+                        agent_role=SubAgentRole.AGENT_1C_BROWNFIELD_REVERSE,
+                        execution_workspace_relpath=self._session_rel(sid),
+                        write_mode="read_only",
+                        system_prompt=sys_p,
+                        user_prompt=usr_p,
+                        expected_schema_name="ModuleReverseOutput",
+                        expected_json_schema=ModuleReverseOutput.model_json_schema(),
+                    )
+                )
+            return pkts, "map_modules"
+
+        return [
+            self._build_agent_1c_dispatch(
+                sid=sid,
+                mode=mode,
+                payload=payload,
+                bf_pure_dir=bf_pure_dir,
+                bf_ast=bf_ast,
+                strip_res=strip_res,
+            )
+        ], "single_shot"
+
+    def _build_agent_1c_reduce_dispatch(
+        self,
+        *,
+        sid: str,
+        mode: str,
+        payload: dict[str, Any],
+        bf_ast: ASTIndex,
+        mapped_modules_json: list[dict[str, Any]],
+    ) -> SubAgentDispatchPacket:
+        did = _new_id("d-1c-red")
+        skel_lines = [
+            f"{eid} ({fp.entity_type}, {fp.language}, {fp.visibility}) -> {fp.direct_downstream_ids}"
+            for eid, fp in sorted(bf_ast.entities.items())
+            if not fp.is_empty_package_marker
+        ]
+        sys_p, usr_p = render_prompt_template(
+            SubAgentRole.AGENT_1C_BROWNFIELD_REVERSE,
+            {
+                "reverse_mode": "reduce_prd",
+                "chunk_id": "reduce",
+                "expected_source_mode": mode,
+                "target_languages": ", ".join(payload["target_languages"]),
+                "repo_tree": "\n".join(bf_ast.source_files),
+                "ast_symbol_summary": "\n".join(skel_lines),
+                "payload_content": json.dumps(mapped_modules_json, indent=2, ensure_ascii=False),
+            },
+        )
+        return SubAgentDispatchPacket(
+            dispatch_id=did,
+            batch_id=_new_id("b-1c-red"),
+            session_id=sid,
+            round_num=0,
+            agent_role=SubAgentRole.AGENT_1C_BROWNFIELD_REVERSE,
+            execution_workspace_relpath=self._session_rel(sid),
+            write_mode="read_only",
+            system_prompt=sys_p,
+            user_prompt=usr_p,
+            expected_schema_name="PRDSynthesisOutput",
+            expected_json_schema=PRDSynthesisOutput.model_json_schema(),
+        )
 
     def _build_agent_1c_dispatch(
         self,
@@ -2490,6 +3151,7 @@ class V0xStateMachine:
         payload["dispatch_meta"][did] = {
             "expected_version_tag": expected_vtag,
             "expected_source_mode": mode,
+            **({"expected_base_prd_sha256": base_sha} if use_patch else {}),
         }
         return SubAgentDispatchPacket(
             dispatch_id=did,
@@ -2520,11 +3182,12 @@ class V0xStateMachine:
         draft_round = int(payload.get("draft_round", 1))
         expected_vtag = f"draft-{draft_round}"
 
+        proposed_sha = canonical_prd_sha256(proposed)
         sys_p, usr_p = render_prompt_template(
             SubAgentRole.AGENT_1B_DISTILLER,
             {
                 "distill_output_mode": "patch_delta" if use_patch else "full_prd",
-                "proposed_prd_sha256": canonical_prd_sha256(proposed),
+                "proposed_prd_sha256": proposed_sha,
                 "previous_clean_prd_or_revert_snippets": json.dumps(
                     payload.get("current_clean_prd") or {}, ensure_ascii=False
                 ),
@@ -2540,6 +3203,7 @@ class V0xStateMachine:
         payload["dispatch_meta"][did] = {
             "expected_version_tag": expected_vtag,
             "expected_source_mode": mode,
+            **({"expected_base_prd_sha256": proposed_sha} if use_patch else {}),
         }
         return SubAgentDispatchPacket(
             dispatch_id=did,
@@ -2626,7 +3290,7 @@ class V0xStateMachine:
                 "closure_hash": closure_hash,
                 "contract_hash": contract_hash,
                 "tier_specific_directive": f"Verify {tier.value} contract for {target_id} via real sandbox execution.",
-                "target_entity_v0_contract": v0_prd.model_dump_json(),
+                "target_entity_v0_contract": _extract_target_v0_contract(tier, target_id, v0_prd),
                 "sliced_pure_source_code": sliced_source,
                 "related_type_definitions": related_dtos or "None",
                 "sandbox_execution_guide": guide,
@@ -2651,6 +3315,124 @@ class V0xStateMachine:
             user_prompt=usr_p,
             expected_schema_name="TierTestReport",
             expected_json_schema=TierTestReport.model_json_schema(),
+        )
+
+    def _build_agent_4_dispatches(
+        self,
+        *,
+        sid: str,
+        round_num: int,
+        payload: dict[str, Any],
+        pure_dir: Path,
+        ast_idx: ASTIndex,
+    ) -> tuple[list[SubAgentDispatchPacket], str | None]:
+        non_empty_sources = [
+            rel for rel in ast_idx.source_files if rel not in ast_idx.empty_package_markers
+        ]
+        total_chars = sum(
+            len((pure_dir / rel).read_text(encoding="utf-8", errors="replace"))
+            for rel in non_empty_sources
+            if (pure_dir / rel).is_file()
+        )
+        if total_chars > _MAP_REDUCE_THRESHOLD_CHARS and len(non_empty_sources) >= 2:
+            chunks = _chunk_modules_by_budget(non_empty_sources, pure_dir, _MAP_REDUCE_THRESHOLD_CHARS)
+            batch_id = _new_id("b-4-map")
+            payload["map_collected_modules"] = {}
+            pkts: list[SubAgentDispatchPacket] = []
+            skel = "\n".join(
+                f"{eid} ({fp.entity_type}, {fp.language}, {fp.visibility}) -> {fp.direct_downstream_ids}"
+                for eid, fp in sorted(ast_idx.entities.items())
+                if not fp.is_empty_package_marker
+            )
+            for idx_c, chunk_files in enumerate(chunks):
+                chunk_id = f"chunk-{idx_c}"
+                did = _new_id("d-4")
+                src_parts = [
+                    f"=== {rel} ===\n{(pure_dir / rel).read_text(encoding='utf-8', errors='replace')}"
+                    for rel in chunk_files
+                ]
+                sys_p, usr_p = render_prompt_template(
+                    SubAgentRole.AGENT_4_PURE_CODE_REVERSE,
+                    {
+                        "round_num": round_num,
+                        "reverse_mode": "map_module",
+                        "chunk_id": chunk_id,
+                        "target_languages": ", ".join(payload["target_languages"]),
+                        "ast_structure_skeleton": skel,
+                        "payload_content": "\n\n".join(src_parts),
+                    },
+                )
+                payload["dispatch_meta"][did] = {
+                    "expected_chunk_id": chunk_id,
+                    "assigned_module_ids": list(chunk_files),
+                    "expected_version_tag": f"v{round_num}",
+                    "expected_source_mode": "reverse_engineered",
+                }
+                pkts.append(
+                    SubAgentDispatchPacket(
+                        dispatch_id=did,
+                        batch_id=batch_id,
+                        session_id=sid,
+                        round_num=round_num,
+                        agent_role=SubAgentRole.AGENT_4_PURE_CODE_REVERSE,
+                        execution_workspace_relpath=payload["current_pure_rel"],
+                        write_mode="read_only",
+                        system_prompt=sys_p,
+                        user_prompt=usr_p,
+                        expected_schema_name="ModuleReverseOutput",
+                        expected_json_schema=ModuleReverseOutput.model_json_schema(),
+                    )
+                )
+            return pkts, "map_modules"
+
+        return [
+            self._build_agent_4_dispatch(
+                sid=sid,
+                round_num=round_num,
+                payload=payload,
+                pure_dir=pure_dir,
+                ast_idx=ast_idx,
+            )
+        ], "single_shot"
+
+    def _build_agent_4_reduce_dispatch(
+        self,
+        *,
+        sid: str,
+        round_num: int,
+        payload: dict[str, Any],
+        ast_idx: ASTIndex,
+        mapped_modules_json: list[dict[str, Any]],
+    ) -> SubAgentDispatchPacket:
+        did = _new_id("d-4-red")
+        skel = "\n".join(
+            f"{eid} ({fp.entity_type}, {fp.language}, {fp.visibility}) -> {fp.direct_downstream_ids}"
+            for eid, fp in sorted(ast_idx.entities.items())
+            if not fp.is_empty_package_marker
+        )
+        sys_p, usr_p = render_prompt_template(
+            SubAgentRole.AGENT_4_PURE_CODE_REVERSE,
+            {
+                "round_num": round_num,
+                "reverse_mode": "reduce_prd",
+                "chunk_id": "reduce",
+                "target_languages": ", ".join(payload["target_languages"]),
+                "ast_structure_skeleton": skel,
+                "payload_content": json.dumps(mapped_modules_json, indent=2, ensure_ascii=False),
+            },
+        )
+        return SubAgentDispatchPacket(
+            dispatch_id=did,
+            batch_id=_new_id("b-4-red"),
+            session_id=sid,
+            round_num=round_num,
+            agent_role=SubAgentRole.AGENT_4_PURE_CODE_REVERSE,
+            execution_workspace_relpath=payload["current_pure_rel"],
+            write_mode="read_only",
+            system_prompt=sys_p,
+            user_prompt=usr_p,
+            expected_schema_name="PRDSynthesisOutput",
+            expected_json_schema=PRDSynthesisOutput.model_json_schema(),
         )
 
     def _build_agent_4_dispatch(
@@ -2728,18 +3510,17 @@ class V0xStateMachine:
         for i in range(len(v0_prd.boundaries.negative_boundaries)):
             expected_pairs.append([f"project::negative_boundary::{i}", "negative_boundary"])
 
-        comp_payload = (
-            "COMPRESSED_VN_SUMMARY:\n"
-            + build_compressed_vn_summary(vn_prd)
-            + "\n\nV0_BOUNDARIES:\n"
-            + v0_prd.boundaries.model_dump_json(indent=2)
+        comp_payload = _build_agent_5_comparison_payload(v0_prd, vn_prd)
+        has_entity_pairs = any(
+            p[1] in ("semantics", "signature_equivalence") for p in expected_pairs
         )
+        chunk_kind = "entity_pairs" if has_entity_pairs else "project_boundaries"
         sys_p, usr_p = render_prompt_template(
             SubAgentRole.AGENT_5_SEMANTIC_JUDGE,
             {
                 "round_num": round_num,
                 "chunk_id": "chunk-0",
-                "chunk_kind": "project_boundaries",
+                "chunk_kind": chunk_kind,
                 "negative_boundaries": json.dumps(v0_prd.boundaries.negative_boundaries, ensure_ascii=False),
                 "expected_pairs": json.dumps(expected_pairs, ensure_ascii=False),
                 "comparison_payload": comp_payload,
@@ -2815,6 +3596,8 @@ class V0xStateMachine:
         payload: dict[str, Any],
         v0_prd: PRDSpec,
         assigned_sources: list[str],
+        assembly_mode: Literal["annotate_batch", "finalize_docs", "single_shot"] = "single_shot",
+        chunk_id: str = "chunk-0",
     ) -> SubAgentDispatchPacket:
         did = _new_id("d-7")
         rel_wt_rel = payload["release_worktree_rel"]
@@ -2829,11 +3612,24 @@ class V0xStateMachine:
         if rm_path.is_file():
             existing_readme = rm_path.read_text(encoding="utf-8", errors="replace")[:4000]
 
+        if assembly_mode == "annotate_batch":
+            schema_name = "AnnotationBatchOutput"
+            schema_dict = AnnotationBatchOutput.model_json_schema()
+            allow_write = sorted(set(assigned_sources))
+        elif assembly_mode == "finalize_docs":
+            schema_name = "DocsSynthesisOutput"
+            schema_dict = DocsSynthesisOutput.model_json_schema()
+            allow_write = ["API_DOCS.md", "README.md"]
+        else:
+            schema_name = "FinalAssemblyOutput"
+            schema_dict = FinalAssemblyOutput.model_json_schema()
+            allow_write = sorted(set(assigned_sources) | {"README.md", "API_DOCS.md"})
+
         sys_p, usr_p = render_prompt_template(
             SubAgentRole.AGENT_7_FINAL_ASSEMBLER,
             {
-                "assembly_mode": "single_shot",
-                "chunk_id": "chunk-0",
+                "assembly_mode": assembly_mode,
+                "chunk_id": chunk_id,
                 "target_workspace_relpath": rel_wt_rel,
                 "locked_v0_prd": v0_prd.model_dump_json(indent=2),
                 "assigned_pure_source_files": "\n\n".join(src_parts),
@@ -2842,8 +3638,9 @@ class V0xStateMachine:
             },
         )
         payload["dispatch_meta"][did] = {
-            "assembly_mode": "single_shot",
+            "assembly_mode": assembly_mode,
             "assigned_sources": list(assigned_sources),
+            **({"expected_chunk_id": chunk_id} if assembly_mode == "annotate_batch" else {}),
         }
         return SubAgentDispatchPacket(
             dispatch_id=did,
@@ -2853,9 +3650,9 @@ class V0xStateMachine:
             agent_role=SubAgentRole.AGENT_7_FINAL_ASSEMBLER,
             execution_workspace_relpath=rel_wt_rel,
             write_mode="scoped_paths",
-            allowed_write_relpaths=sorted(set(assigned_sources) | {"README.md", "API_DOCS.md"}),
+            allowed_write_relpaths=allow_write,
             system_prompt=sys_p,
             user_prompt=usr_p,
-            expected_schema_name="FinalAssemblyOutput",
-            expected_json_schema=FinalAssemblyOutput.model_json_schema(),
+            expected_schema_name=schema_name,
+            expected_json_schema=schema_dict,
         )

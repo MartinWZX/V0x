@@ -411,7 +411,7 @@ def test_version_fallback_without_dist_info(monkeypatch: pytest.MonkeyPatch) -> 
         raise metadata.PackageNotFoundError("v0x")
 
     monkeypatch.setattr(metadata, "version", _raise)
-    assert v0x._resolve_version() == "0.0.1"
+    assert v0x._resolve_version() == "0.1.0"
 
 
 def test_review_outputs_enforce_100_percent_readiness_biconditional() -> None:

@@ -41,7 +41,15 @@ def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
 
 def test_self_repository_zero_exemption_clean() -> None:
     repo_root = Path(__file__).resolve().parent.parent
-    report = scan_repository_privacy(repo_root)
+    if (repo_root / ".git").exists():
+        report = scan_repository_privacy(repo_root)
+    else:
+        relpaths = [
+            p.relative_to(repo_root).as_posix()
+            for p in sorted(repo_root.rglob("*"))
+            if p.is_file() and "__pycache__" not in p.parts
+        ]
+        report = scan_paths(repo_root, relpaths)
     assert report.passed, f"Unexpected self-scan violations: {report.violations}"
     assert report.scanned_files_count > 0
 

@@ -47,7 +47,9 @@ def _atomic_write_text(path: Path, content: str) -> None:
 def _build_mcp_server_entry(launcher: LauncherMode) -> dict[str, Any]:
     if launcher == "uv":
         return {"command": "uv", "args": ["run", "v0x", "mcp-serve"]}
-    return {"command": "v0x", "args": ["mcp-serve"]}
+    if launcher == "v0x":
+        return {"command": "v0x", "args": ["mcp-serve"]}
+    raise SkillInstallError("INVALID_LAUNCHER", f"Unsupported launcher: {launcher!r}")
 
 
 def _merge_mcp_json(mcp_path: Path, launcher: LauncherMode) -> Path:
@@ -152,7 +154,9 @@ def _remove_marked_block(md_path: Path) -> bool:
 def _resolve_targets(target: TargetClient) -> set[str]:
     if target == "all":
         return {"claude", "cursor", "codex"}
-    return {target}
+    if target in ("claude", "cursor", "codex"):
+        return {target}
+    raise SkillInstallError("INVALID_TARGET", f"Unsupported target: {target!r}")
 
 
 def install_skill(

@@ -6,7 +6,6 @@ import os
 from pathlib import Path
 import re
 import subprocess
-from typing import Sequence
 
 from tree_sitter import Language, Node
 import tree_sitter_python
@@ -630,6 +629,7 @@ class PythonAdapter(TreeSitterAdapter):
                 check=False,
             )
             # Install ONLY third-party dependencies (--no-emit-project); NEVER install the target project itself!
+            deps_ok = True
             if (worktree_path / "pyproject.toml").is_file() and venv_python.is_file():
                 reqs_file = external_sandbox_dir / f"reqs-{deps_hash[:12]}.txt"
                 export_cmd = ["uv", "export", "--no-emit-project", "--no-hashes", "-o", str(reqs_file)]
@@ -659,7 +659,7 @@ class PythonAdapter(TreeSitterAdapter):
                     ]
                     if os.environ.get("UV_OFFLINE") == "1":
                         pip_cmd.append("--offline")
-                    subprocess.run(
+                    pip_proc = subprocess.run(
                         pip_cmd,
                         cwd=str(external_sandbox_dir),
                         env=env,
@@ -668,7 +668,10 @@ class PythonAdapter(TreeSitterAdapter):
                         errors="replace",
                         check=False,
                     )
-            if venv_python.is_file():
+                    deps_ok = pip_proc.returncode == 0
+                else:
+                    deps_ok = False
+            if venv_python.is_file() and deps_ok:
                 marker.write_text(deps_hash, encoding="utf-8")
 
         return SandboxRuntimeInfo(

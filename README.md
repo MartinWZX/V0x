@@ -1,5 +1,10 @@
 # V0x
 
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg)](pyproject.toml)
+[![MCP Compatible](https://img.shields.io/badge/MCP-Server%20%2B%20Skill-10B981.svg)](API_DOCS.md)
+[![Zero LLM SDK](https://img.shields.io/badge/LLM%20SDK-Zero%20Dependency-6366F1.svg)](pyproject.toml)
+
 **English** | [简体中文](README.zh-CN.md)
 
 *From rock-solid `v0` to verified convergence across any language.*
@@ -49,10 +54,11 @@ V0x separates **deterministic engineering control** (Python state machine, Tree-
 ### 1. Install
 
 ```bash
-# Install globally as a CLI tool (from source or package)
-uv tool install v0x
-# Or from a local clone (editable):
-# uv tool install --editable .
+# Install globally as a CLI tool from a local clone (verified)
+uv tool install --editable .
+# Or non-editable from local clone:
+# uv tool install .
+# (Once published to PyPI: uv tool install v0x / pip install v0x)
 
 # Optional: register V0x once globally into Claude Code, Cursor, and Codex
 v0x setup
@@ -129,10 +135,18 @@ test_commands:
 
 ```bash
 uv sync
-uv run pytest
+uv run ruff check v0x tests
+uv run pytest -W default
+uv run v0x publish --dry-run --json
 ```
 
-V0x is self-bootstrapped and verified end-to-end on its own repository (see `docs/bootstrap_audit/mindmap.html` and `docs/bootstrap_audit/bootstrap_audit_report.json`).
+V0x is self-bootstrapped and verified end-to-end on its own repository (see [docs/bootstrap_audit/index.html](docs/bootstrap_audit/index.html), [docs/bootstrap_audit/mindmap.html](docs/bootstrap_audit/mindmap.html), and [docs/bootstrap_audit/bootstrap_audit_report.json](docs/bootstrap_audit/bootstrap_audit_report.json)).
+
+## Documentation
+
+- [API & CLI Reference](API_DOCS.md)
+- [Changelog](CHANGELOG.md)
+- [MIT License](LICENSE)
 
 ## Privacy & Security
 

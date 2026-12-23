@@ -17,7 +17,11 @@ from typing import Mapping, Sequence
 
 from v0x.adapters.base import decode_and_normalize_source
 from v0x.adapters.registry import AdapterRegistry
-from v0x.adapters.treesitter_adapter import TreeSitterAdapter, iter_tree_nodes
+from v0x.adapters.treesitter_adapter import (
+    TreeSitterAdapter,
+    extract_call_target_name,
+    iter_tree_nodes,
+)
 from v0x.core.schemas import (
     SandboxExecutionReceipt,
     TestTier,
@@ -65,6 +69,8 @@ _RUNNER_VALUE_FLAGS: frozenset[str] = frozenset(
 _PURE_IO_BUILTINS: frozenset[str] = frozenset(
     {
         "print",
+        "println",
+        "eprintln",
         "printf",
         "puts",
         "echo",
@@ -329,12 +335,9 @@ def _analyze_code_for_tokens_skips_and_invocations(
             has_real_inv_or_imp = True
             break
         if node.type in _CALL_NODE_TYPES:
-            fn_node = node.child_by_field_name("function") or (
-                node.named_children[0] if node.named_children else None
-            )
-            if fn_node is None:
+            full_fn = extract_call_target_name(node, stripped)
+            if not full_fn:
                 continue
-            full_fn = stripped[fn_node.start_byte : fn_node.end_byte].decode("utf-8", errors="replace").strip()
             low_full = full_fn.lower()
             low_simple = low_full.split(".")[-1].split("::")[-1].split("->")[-1]
             if low_full in _PURE_IO_BUILTINS or low_simple in _PURE_IO_BUILTINS:
@@ -522,6 +525,17 @@ def _build_isolated_env(
     return env
 
 
+def cleanup_session_sandbox(project_root: Path, session_id: str) -> None:
+    """Remove the external OS-temp sandbox directory for a completed or aborted session."""
+    resolved_project = Path(project_root).resolve(strict=False)
+    repo_hash = hashlib.sha256(str(resolved_project).encode("utf-8")).hexdigest()[:12]
+    sandbox_root = Path(tempfile.gettempdir()).resolve(strict=False) / "v0x-sandboxes" / repo_hash / session_id
+    if sandbox_root.is_relative_to(resolved_project):
+        return
+    if sandbox_root.exists():
+        shutil.rmtree(sandbox_root, ignore_errors=True)
+
+
 def run_sandbox_command(
     project_root: Path,
     pure_worktree_relpath: str,
@@ -536,7 +550,10 @@ def run_sandbox_command(
 ) -> SandboxExecutionReceipt:
     """Execute a verification command in an external OS-temp isolated sandbox and emit an unforgeable receipt."""
     resolved_project = Path(project_root).resolve(strict=False)
-    _assert_safe_relpath(pure_worktree_relpath, "沙箱工作区")
+    try:
+        _assert_safe_relpath(pure_worktree_relpath, "沙箱工作区")
+    except ValueError as exc:
+        raise SandboxError("INVALID_RELPATH", str(exc)) from exc
     pure_dir = (resolved_project / pure_worktree_relpath).resolve(strict=False)
     if not pure_dir.is_dir():
         raise SandboxError("PURE_WORKTREE_MISSING", f"Pure worktree does not exist: {pure_worktree_relpath}")
@@ -555,7 +572,10 @@ def run_sandbox_command(
     total_eph_bytes = 0
     eph_digest_h = hashlib.sha256()
     for rel, content in sorted(eph_map.items()):
-        _assert_safe_relpath(rel, "临时测试文件")
+        try:
+            _assert_safe_relpath(rel, "临时测试文件")
+        except ValueError as exc:
+            raise SandboxError("INVALID_RELPATH", str(exc)) from exc
         if any(seg == ".git" for seg in rel.split("/")):
             raise SandboxError("EPHEMERAL_GIT_PATH_FORBIDDEN", f"Ephemeral file path cannot contain .git: {rel}")
         if (pure_dir / rel).exists():
