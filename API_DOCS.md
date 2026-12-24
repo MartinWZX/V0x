@@ -57,7 +57,7 @@ v0x sandbox --command "<cmd>" [--project-root <dir>] [--pure-dir .v0x/pure] \
 Subcommands:
 - `v0x prd schema [--output <path>] [--json]` — Export unified PRD JSON Schema (`1.0`).
 - `v0x prd validate <prd.json> [--json]` — Validate against `PRDSpec` (exits `1` on schema errors).
-- `v0x prd diff --v0 <v0.json> --curr <vn.json> [--prev <vn_1.json>] [--pure-dir <dir>] [--round 1] [--theta 98.0] [--html-out <path>] [--repo-root <dir>] [--json]` — Compute key-level dual diff, alignment score, and optional read-only Dual-Diff HTML.
+- `v0x prd diff --v0 <v0.json> --curr <vn.json> [--prev <vn_1.json>] [--pure-dir <dir>] [--freeze-state <json>] [--round 1] [--theta 98.0] [--html-out <path>] [--repo-root <dir>] [--json]` — Compute key-level dual diff, alignment score, frozen module status, and optional read-only Dual-Diff HTML.
 - `v0x prd mindmap --v0 <v0.json> --html-out <path> [--source-dir <dir>] [--repo-root <dir>] [--label <str>] [--json]` — Render read-only PRD blueprint (`v0` only) or full AST traceability mindmap (`--source-dir`).
 
 ---

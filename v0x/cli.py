@@ -509,6 +509,11 @@ def prd_diff_cmd(
     curr_file: Path = typer.Option(..., "--curr", help="Current reverse-engineered PRD vn JSON file."),
     prev_file: Optional[Path] = typer.Option(None, "--prev", help="Previous round PRD v(n-1) JSON file."),
     pure_dir: Optional[Path] = typer.Option(None, "--pure-dir", help="Optional pure-code dir for structural AST diff."),
+    freeze_state: Optional[Path] = typer.Option(
+        None,
+        "--freeze-state",
+        help="Optional freeze_state.json from `v0x freeze check-modules` to populate frozen_module_ids in report & HTML.",
+    ),
     round_num: int = typer.Option(1, "--round", help="Iteration round number."),
     theta: float = typer.Option(DEFAULT_ALIGNMENT_THRESHOLD, "--theta", help="Alignment threshold percent (0-100)."),
     html_out: Optional[Path] = typer.Option(None, "--html-out", help="Optional path to render read-only Dual-Diff HTML."),
@@ -563,6 +568,29 @@ def prd_diff_cmd(
     )
     progress_fp = hashlib.sha256(fp_raw.encode("utf-8")).hexdigest()[:16]
 
+    frozen_module_ids: list[str] = []
+    if freeze_state is not None:
+        resolved_fs = freeze_state.resolve(strict=False)
+        if not resolved_fs.is_file():
+            _emit_error(
+                "FREEZE_STATE_MISSING",
+                f"Freeze state file not found: {resolved_fs}",
+                json_output=json_output,
+            )
+            return
+        try:
+            raw_fs = json.loads(resolved_fs.read_text(encoding="utf-8"))
+            if not isinstance(raw_fs, dict):
+                raise ValueError("freeze state JSON must be an object mapping module_id -> ModuleFreezeRecord")
+            frozen_module_ids = sorted(
+                mid
+                for mid, rdata in raw_fs.items()
+                if ModuleFreezeRecord.model_validate(rdata).is_frozen
+            )
+        except Exception as exc:
+            _emit_error("INVALID_FREEZE_STATE", str(exc), json_output=json_output)
+            return
+
     report = DualDiffReport(
         phase="post_v0_convergence",
         round_num=max(1, round_num),
@@ -577,6 +605,7 @@ def prd_diff_cmd(
         alignment_score=alignment_score,
         alignment_threshold=theta,
         adjacent_steady_state=adjacent_steady,
+        frozen_module_ids=frozen_module_ids,
         vertical_field_diffs=vert_field_diffs,
         horizontal_field_diffs=horiz_field_diffs,
         field_alignment_stats=v_stats,

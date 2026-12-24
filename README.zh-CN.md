@@ -13,7 +13,9 @@ V0x v0.2.0 将**思考、编排与子智能体冷启动调度**交给宿主 Agen
 
 ---
 
-## 双层架构
+## 全景与双层架构
+
+![V0x v0.2.0 Skill-First + 确定性原子 CLI 全景架构](docs/assets/V0x-Arch-Zh.svg)
 
 - **上层：渐进式 Agent Skill（`v0x/skill/`）**
   - 原生支持 **Antigravity**（`.agents/skills/v0x/` / `~/.gemini/config/skills/v0x/`）、**Claude Code**、**Cursor**、**Codex**。

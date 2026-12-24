@@ -60,6 +60,7 @@ Modules unchanged and passing for `freeze_consecutive_rounds` (default `2`) are 
      --prev .v0x/prd_vPrev.json \
      --curr .v0x/prd_vN.json \
      --pure-dir .v0x/pure \
+     --freeze-state .v0x/freeze_state.json \
      --round <N> \
      --theta <theta> \
      --html-out .v0x/dual_diff_rN.html \

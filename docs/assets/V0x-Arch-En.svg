@@ -1,0 +1,201 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 880" width="1440" height="880" role="img" aria-labelledby="title-en desc-en">
+  <title id="title-en">V0x v0.2.0 — Skill-First + Deterministic Atomic CLI Architecture</title>
+  <desc id="desc-en">Three-layer architecture diagram showing Host Agents and Progressive Skill Pack, the closed-loop 3-stage convergence workflow with Phase 0 live runtime baseline, and the 7 deterministic zero-LLM atomic CLI tools built on an 8-language Tree-sitter AST engine.</desc>
+  <defs>
+    <style>
+      .font { font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; }
+      .mono { font-family: "JetBrains Mono", "SFMono-Regular", Menlo, Monaco, Consolas, monospace; }
+      .title { font-size: 26px; font-weight: 800; fill: #0f172a; letter-spacing: -0.4px; }
+      .subtitle { font-size: 13.5px; font-weight: 500; fill: #475569; }
+      .layer-title { font-size: 13.5px; font-weight: 700; letter-spacing: 0.2px; }
+      .card-title { font-size: 14px; font-weight: 700; fill: #0f172a; }
+      .card-body { font-size: 12px; font-weight: 500; fill: #334155; }
+      .card-muted { font-size: 11px; font-weight: 500; fill: #64748b; }
+      .stage-title { font-size: 13.5px; font-weight: 700; }
+      .bullet { font-size: 12px; font-weight: 500; fill: #1e293b; }
+      .cli-name { font-size: 13.5px; font-weight: 700; fill: #0f172a; }
+      .cli-sub { font-size: 11px; font-weight: 500; fill: #475569; }
+      .badge-text { font-size: 11px; font-weight: 600; fill: #334155; }
+      .loop-text { font-size: 11.5px; font-weight: 600; fill: #0f766e; }
+    </style>
+    <linearGradient id="bg-grad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#f8fafc"/>
+      <stop offset="100%" stop-color="#f1f5f9"/>
+    </linearGradient>
+    <linearGradient id="header-bar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#4f46e5"/>
+      <stop offset="50%" stop-color="#0d9488"/>
+      <stop offset="100%" stop-color="#059669"/>
+    </linearGradient>
+    <filter id="shadow" x="-2%" y="-4%" width="104%" height="112%">
+      <feDropShadow dx="0" dy="2" stdDeviation="3" flood-color="#0f172a" flood-opacity="0.06"/>
+    </filter>
+    <marker id="arrow-slate" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#475569"/>
+    </marker>
+    <marker id="arrow-indigo" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#4f46e5"/>
+    </marker>
+    <marker id="arrow-teal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#0d9488"/>
+    </marker>
+  </defs>
+
+  <!-- Background -->
+  <rect x="0" y="0" width="1440" height="880" fill="url(#bg-grad)"/>
+  <rect x="0" y="0" width="1440" height="5" fill="url(#header-bar)"/>
+
+  <!-- Header -->
+  <text x="720" y="44" text-anchor="middle" class="font title">V0x v0.2.0 — Skill-First + Deterministic Atomic CLI Architecture</text>
+  <text x="720" y="70" text-anchor="middle" class="font subtitle">Zero LLM SDK  ·  Zero MCP  ·  Fresh Sub-Agent Isolation  ·  8-Language Tree-sitter AST Engine</text>
+
+  <!-- ================= LAYER 1: ORCHESTRATION ================= -->
+  <rect x="44" y="96" width="1352" height="156" rx="14" fill="#eef2ff" stroke="#818cf8" stroke-width="1.6"/>
+  <rect x="64" y="109" width="10" height="10" rx="2" fill="#4f46e5"/>
+  <text x="82" y="119" class="font layer-title" fill="#3730a3">LAYER 1 · ORCHESTRATION — HOST AGENT &amp; PROGRESSIVE SKILL (v0x/skill/)</text>
+
+  <!-- Card 1: Host Agents -->
+  <rect x="64" y="134" width="332" height="98" rx="10" fill="#ffffff" stroke="#c7d2fe" stroke-width="1.4" filter="url(#shadow)"/>
+  <text x="84" y="162" class="font card-title">Host Agents (Native Auth &amp; Proxy)</text>
+  <text x="84" y="186" class="font card-body">Antigravity  ·  Claude Code</text>
+  <text x="84" y="206" class="font card-body">Cursor  ·  Codex</text>
+
+  <!-- Arrow 1->2 -->
+  <line x1="396" y1="183" x2="424" y2="183" stroke="#4f46e5" stroke-width="2" marker-end="url(#arrow-indigo)"/>
+
+  <!-- Card 2: Progressive Skill Pack -->
+  <rect x="428" y="134" width="372" height="98" rx="10" fill="#ffffff" stroke="#c7d2fe" stroke-width="1.4" filter="url(#shadow)"/>
+  <text x="448" y="162" class="font card-title">Progressive Skill Pack (On-Demand)</text>
+  <text x="448" y="186" class="mono card-body">SKILL.md + references/*.md</text>
+  <rect x="448" y="198" width="64" height="22" rx="11" fill="#e0e7ff"/>
+  <text x="480" y="213" text-anchor="middle" class="font badge-text" fill="#3730a3">audit</text>
+  <rect x="520" y="198" width="90" height="22" rx="11" fill="#e0e7ff"/>
+  <text x="565" y="213" text-anchor="middle" class="font badge-text" fill="#3730a3">brownfield</text>
+  <rect x="618" y="198" width="88" height="22" rx="11" fill="#e0e7ff"/>
+  <text x="662" y="213" text-anchor="middle" class="font badge-text" fill="#3730a3">greenfield</text>
+
+  <!-- Arrow 2->3 -->
+  <line x1="800" y1="183" x2="828" y2="183" stroke="#4f46e5" stroke-width="2" marker-end="url(#arrow-indigo)"/>
+
+  <!-- Card 3: 6 Isolated Sub-Agents -->
+  <rect x="832" y="134" width="544" height="98" rx="10" fill="#ffffff" stroke="#c7d2fe" stroke-width="1.4" filter="url(#shadow)"/>
+  <text x="852" y="162" class="font card-title">6 Fresh Isolated Sub-Agents (Cold-Start Context)</text>
+  <text x="852" y="186" class="font card-body">Agent 1 Clarifier  ·  Agent 2 Builder/Pruner  ·  Agent 3 Blind Reverse</text>
+  <text x="852" y="208" class="font card-body">Agent 4 Dual-PRD Judge  ·  Agent 5 3-Window Tester  ·  Agent 6 Doc Hydrator</text>
+
+  <!-- Connector Layer 1 <-> Layer 2 -->
+  <line x1="460" y1="252" x2="460" y2="294" stroke="#475569" stroke-width="2" marker-end="url(#arrow-slate)"/>
+  <line x1="980" y1="294" x2="980" y2="252" stroke="#475569" stroke-width="2" marker-end="url(#arrow-slate)"/>
+  <rect x="520" y="261" width="400" height="24" rx="12" fill="#e2e8f0" stroke="#cbd5e1" stroke-width="1"/>
+  <text x="720" y="277" text-anchor="middle" class="font badge-text">Shell JSON Calls  &amp;  Strict Exit Codes (0 = pass, 1 = gate fail)</text>
+
+  <!-- ================= LAYER 2: 3-STAGE WORKFLOW ================= -->
+  <rect x="44" y="298" width="1352" height="330" rx="14" fill="#f0fdfa" stroke="#5eead4" stroke-width="1.6"/>
+  <rect x="64" y="311" width="10" height="10" rx="2" fill="#0d9488"/>
+  <text x="82" y="321" class="font layer-title" fill="#115e59">LAYER 2 · CLOSED-LOOP 3-STAGE CONVERGENCE WORKFLOW (WITH PHASE 0 RUNTIME BASELINE)</text>
+
+  <!-- Box 0: Phase 0 -->
+  <rect x="64" y="338" width="234" height="222" rx="10" fill="#fffbeb" stroke="#f59e0b" stroke-width="1.6" filter="url(#shadow)"/>
+  <rect x="64" y="338" width="234" height="36" rx="10" fill="#fef3c7"/>
+  <rect x="64" y="362" width="234" height="12" fill="#fef3c7"/>
+  <text x="80" y="361" class="font stage-title" fill="#92400e">Phase 0 · Brownfield</text>
+  <text x="80" y="399" class="font bullet">• Live Runtime Baseline</text>
+  <text x="80" y="425" class="font bullet">• Archive Legacy Tests</text>
+  <text x="90" y="443" class="mono card-muted">tests-sandbox/legacy/</text>
+  <text x="80" y="471" class="font bullet">• Fresh Venv from Manifest</text>
+  <text x="80" y="497" class="font bullet">• Proxy &amp; CLI E2E Probes</text>
+  <text x="80" y="538" class="mono card-muted" fill="#b45309">v0x sandbox --profile live-e2e</text>
+
+  <!-- Arrow 0->1 -->
+  <line x1="298" y1="449" x2="324" y2="449" stroke="#475569" stroke-width="2" marker-end="url(#arrow-slate)"/>
+
+  <!-- Box 1: Stage 1 -->
+  <rect x="328" y="338" width="280" height="222" rx="10" fill="#eff6ff" stroke="#3b82f6" stroke-width="1.6" filter="url(#shadow)"/>
+  <rect x="328" y="338" width="280" height="36" rx="10" fill="#dbeafe"/>
+  <rect x="328" y="362" width="280" height="12" fill="#dbeafe"/>
+  <text x="344" y="361" class="font stage-title" fill="#1e40af">Stage 1 · PRD v0 Anchor</text>
+  <text x="344" y="399" class="font bullet">• Entry A: Greenfield (0 → 1)</text>
+  <text x="344" y="425" class="font bullet">• Entry B: Brownfield Reverse</text>
+  <text x="344" y="451" class="font bullet">• Grill-me Boundary Clarification</text>
+  <text x="344" y="477" class="font bullet">• Unified PRD Schema v1.0 Lock</text>
+  <text x="344" y="503" class="font bullet">• Read-Only HTML Blueprint</text>
+  <text x="344" y="538" class="mono card-muted" fill="#1d4ed8">v0x prd validate | mindmap</text>
+
+  <!-- Arrow 1->2 -->
+  <line x1="608" y1="449" x2="634" y2="449" stroke="#475569" stroke-width="2" marker-end="url(#arrow-slate)"/>
+
+  <!-- Box 2: Stage 2 -->
+  <rect x="638" y="338" width="414" height="222" rx="10" fill="#ffffff" stroke="#0d9488" stroke-width="1.8" filter="url(#shadow)"/>
+  <rect x="638" y="338" width="414" height="36" rx="10" fill="#ccfbf1"/>
+  <rect x="638" y="362" width="414" height="12" fill="#ccfbf1"/>
+  <text x="654" y="361" class="font stage-title" fill="#115e59">Stage 2 · Convergence Loop (V1 → VN)</text>
+  <text x="654" y="399" class="font bullet">1. Strip Comments/Docs → pure-baseline Worktree</text>
+  <text x="654" y="425" class="font bullet">2. Module-Level Slice + 1-Hop Neighbor Contracts</text>
+  <text x="654" y="451" class="font bullet">3. 3-Window 5-Tier Tests (5A: L1+2 · 5B: L3+4 · 5C: E2E)</text>
+  <text x="654" y="477" class="font bullet">4. 2-Round Module Stability Freeze Tracking</text>
+  <text x="654" y="503" class="font bullet">5. Blind Reverse PRD Vn  (PRD v0 &amp; docs hidden)</text>
+  <text x="654" y="529" class="font bullet">6. Key-Level Dual Diff (Vn vs Vn-1 &amp; Vn vs V0) HTML</text>
+
+  <!-- Loop-back arrow under Stage 2 -->
+  <path d="M 960 560 L 960 594 Q 960 606 948 606 L 742 606 Q 730 606 730 594 L 730 565" fill="none" stroke="#0d9488" stroke-width="2" marker-end="url(#arrow-teal)"/>
+  <rect x="698" y="586" width="294" height="22" rx="11" fill="#ccfbf1" stroke="#5eead4" stroke-width="1"/>
+  <text x="845" y="601" text-anchor="middle" class="font loop-text">Bidirectional Add / Prune until aligned ≥ θ</text>
+
+  <!-- Arrow 2->3 -->
+  <line x1="1052" y1="449" x2="1078" y2="449" stroke="#475569" stroke-width="2" marker-end="url(#arrow-slate)"/>
+
+  <!-- Box 3: Stage 3 -->
+  <rect x="1082" y="338" width="294" height="222" rx="10" fill="#ecfdf5" stroke="#10b981" stroke-width="1.6" filter="url(#shadow)"/>
+  <rect x="1082" y="338" width="294" height="36" rx="10" fill="#d1fae5"/>
+  <rect x="1082" y="362" width="294" height="12" fill="#d1fae5"/>
+  <text x="1098" y="361" class="font stage-title" fill="#065f46">Stage 3 · Freeze &amp; Delivery</text>
+  <text x="1098" y="399" class="font bullet">• Lock Final Pure Code AST</text>
+  <text x="1098" y="425" class="font bullet">• Agent 6 Doc Hydration</text>
+  <text x="1108" y="443" class="font card-muted">(Incremental sync on brownfield)</text>
+  <text x="1098" y="471" class="font bullet">• Hook 4 Zero-Logic-Drift Check</text>
+  <text x="1098" y="497" class="font bullet">• Hook 5 Privacy &amp; Secret Gate</text>
+  <text x="1098" y="523" class="font bullet">• HTML Traceability Mindmap</text>
+
+  <!-- Connector Layer 2 <-> Layer 3 -->
+  <line x1="720" y1="628" x2="720" y2="658" stroke="#475569" stroke-width="2" marker-start="url(#arrow-slate)" marker-end="url(#arrow-slate)"/>
+
+  <!-- ================= LAYER 3: ATOMIC CLI FOUNDATION ================= -->
+  <rect x="44" y="662" width="1352" height="190" rx="14" fill="#f1f5f9" stroke="#94a3b8" stroke-width="1.6"/>
+  <rect x="64" y="675" width="10" height="10" rx="2" fill="#334155"/>
+  <text x="82" y="685" class="font layer-title" fill="#1e293b">LAYER 3 · DETERMINISTIC ATOMIC CLI FOUNDATION — ZERO LLM / ZERO MCP</text>
+
+  <!-- 7 CLI Tool Cards (width 176, gap 13.3 -> 7*176 + 6*13.3 = 1312) -->
+  <g filter="url(#shadow)">
+    <rect x="64" y="702" width="176" height="78" rx="9" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.3"/>
+    <text x="152" y="732" text-anchor="middle" class="mono cli-name">v0x strip</text>
+    <text x="152" y="756" text-anchor="middle" class="font cli-sub">Pure Code + Hook 1</text>
+
+    <rect x="253" y="702" width="176" height="78" rx="9" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.3"/>
+    <text x="341" y="732" text-anchor="middle" class="mono cli-name">v0x slice</text>
+    <text x="341" y="756" text-anchor="middle" class="font cli-sub">AST + 1-Hop Contracts</text>
+
+    <rect x="443" y="702" width="176" height="78" rx="9" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.3"/>
+    <text x="531" y="732" text-anchor="middle" class="mono cli-name">v0x sandbox</text>
+    <text x="531" y="756" text-anchor="middle" class="font cli-sub">isolated | live-e2e</text>
+
+    <rect x="632" y="702" width="176" height="78" rx="9" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.3"/>
+    <text x="720" y="732" text-anchor="middle" class="mono cli-name">v0x prd</text>
+    <text x="720" y="756" text-anchor="middle" class="font cli-sub">Schema / Diff / HTML</text>
+
+    <rect x="821" y="702" width="176" height="78" rx="9" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.3"/>
+    <text x="909" y="732" text-anchor="middle" class="mono cli-name">v0x freeze</text>
+    <text x="909" y="756" text-anchor="middle" class="font cli-sub">Lock / Hook 4 Verify</text>
+
+    <rect x="1011" y="702" width="176" height="78" rx="9" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.3"/>
+    <text x="1099" y="732" text-anchor="middle" class="mono cli-name">v0x privacy</text>
+    <text x="1099" y="756" text-anchor="middle" class="font cli-sub">Hook 3/5 Graded Gate</text>
+
+    <rect x="1200" y="702" width="176" height="78" rx="9" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.3"/>
+    <text x="1288" y="732" text-anchor="middle" class="mono cli-name">v0x setup</text>
+    <text x="1288" y="756" text-anchor="middle" class="font cli-sub">Multi-Host Skill Pack</text>
+  </g>
+
+  <!-- Base Bar: Tree-sitter -->
+  <rect x="64" y="796" width="1312" height="40" rx="8" fill="#1e293b"/>
+  <text x="720" y="821" text-anchor="middle" class="font" font-size="13" font-weight="600" fill="#f8fafc">8-Language Tree-sitter AST Engine:   Python  ·  TypeScript  ·  JavaScript  ·  Go  ·  Rust  ·  Java  ·  C  ·  C++</text>
+</svg>

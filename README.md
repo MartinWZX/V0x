@@ -15,6 +15,8 @@ V0x v0.2.0 decouples **reasoning & orchestration** (handled natively by your hos
 
 ## Architecture
 
+![V0x v0.2.0 Skill-First + Deterministic Atomic CLI Architecture](docs/assets/V0x-Arch-En.svg)
+
 - **Upper Layer (`v0x/skill/`)**: Progressive-disclosure Agent Skill (`SKILL.md` + `references/`) running natively in **Antigravity**, **Claude Code**, **Cursor**, and **Codex**. Supports 3 practical modes:
   - **`audit`** (lightweight for mature existing repos): Phase 0 live runtime baseline check → targeted module blind audit with 1-hop contracts → `v0x privacy` gate.
   - **`brownfield`** (deep takeover / refactor): Phase 0 → Entry B reverse `PRD baseline` → interactive `PRD v0` lock → Stage 2 convergence loop → Stage 3 AST freeze & targeted doc sync.

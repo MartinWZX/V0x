@@ -26,7 +26,11 @@ v0x freeze verify \
 ```
 Must return `ok: true` and exit code `0`. Any executable AST drift or static-asset hash mismatch exits `1` and must be reverted before proceeding. Note: `freeze verify` re-strips comments/docs without `--prune-dead`, so if Stage 2 pruned dead private functions in `.v0x/pure`, ensure those deletions are already synced back to the target repo before locking and verifying.
 
-## 4. Hook 5 — Privacy, Credential & Path Gate
+## 4. Archive Final Verified 5-Tier Test Suite
+
+Before final release gating, archive the passing 5-tier tests from `.v0x/tests-sandbox/` into a dedicated deliverable test directory (e.g., `tests_v0x/` or the repository's standard test suite) without copying them into `.v0x/pure` (`pure-baseline`).
+
+## 5. Hook 5 — Privacy, Credential & Path Gate
 
 ```bash
 v0x privacy --project-root . --json
@@ -34,7 +38,7 @@ v0x privacy --project-root . --json
 - `error`-level violations (real secrets, local absolute paths, production PII, private IPs, unsafe symlinks) MUST be fixed — the command exits `1`.
 - Synthetic test fixtures inside `tests/` (e.g., `example.local`, mock PEM header assertions) are reported as `warning` and do not block release unless `--strict-all` is passed.
 
-## 5. Final Traceability Mindmap & Regression Check
+## 6. Final Traceability Mindmap & Regression Check
 
 1. Render the full code traceability HTML tree (`PRD v0` → submodule → module → type → function → globals/locals):
    ```bash

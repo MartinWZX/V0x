@@ -205,6 +205,49 @@ def test_slice_sandbox_prd_freeze_privacy_setup_roundtrip(tmp_path: Path) -> Non
     r2 = runner.invoke(app, ["freeze", "check-modules", "--pure-dir", str(pure_dir), "--state-file", str(fstate), "--round", "2", "--freeze-rounds", "2", "--json"])
     assert sorted(json.loads(r2.stdout)["frozen_module_ids"]) == ["calc.py", "helper.py"]
 
+    # prd diff --freeze-state populates frozen_module_ids in JSON and rendered HTML
+    frozen_html = repo / ".v0x" / "dual_diff_frozen.html"
+    df_res = runner.invoke(
+        app,
+        [
+            "prd",
+            "diff",
+            "--v0",
+            str(v0_path),
+            "--curr",
+            str(vn_path),
+            "--freeze-state",
+            str(fstate),
+            "--round",
+            "2",
+            "--html-out",
+            str(frozen_html),
+            "--json",
+        ],
+    )
+    assert df_res.exit_code == 0, df_res.output
+    assert json.loads(df_res.stdout)["frozen_module_ids"] == ["calc.py", "helper.py"]
+    html_text = frozen_html.read_text(encoding="utf-8")
+    assert "calc.py" in html_text and "helper.py" in html_text
+
+    # missing --freeze-state exits 1 with FREEZE_STATE_MISSING
+    df_miss = runner.invoke(
+        app,
+        [
+            "prd",
+            "diff",
+            "--v0",
+            str(v0_path),
+            "--curr",
+            str(vn_path),
+            "--freeze-state",
+            str(tmp_path / "does_not_exist_freeze.json"),
+            "--json",
+        ],
+    )
+    assert df_miss.exit_code == 1
+    assert json.loads(df_miss.stdout)["code"] == "FREEZE_STATE_MISSING"
+
     # freeze lock + verify (comments OK -> exit 0; logic mutation -> exit 1)
     lock_file = tmp_path / "freeze_lock.json"
     assert runner.invoke(app, ["freeze", "lock", "--pure-dir", str(pure_dir), "--lock-file", str(lock_file), "--json"]).exit_code == 0

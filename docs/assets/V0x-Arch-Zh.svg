@@ -1,0 +1,201 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 880" width="1440" height="880" role="img" aria-labelledby="title-zh desc-zh">
+  <title id="title-zh">V0x v0.2.0 — Skill-First + 确定性原子 CLI 全景架构</title>
+  <desc id="desc-zh">展示宿主智能体与渐进式 Skill 编排层、包含 Phase 0 体检的三阶段闭环收敛工作流、以及基于 8 语言 Tree-sitter AST 引擎的 7 个零 LLM 确定性原子 CLI 工具。</desc>
+  <defs>
+    <style>
+      .font { font-family: "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+      .mono { font-family: "JetBrains Mono", "SFMono-Regular", Menlo, Monaco, Consolas, monospace; }
+      .title { font-size: 26px; font-weight: 800; fill: #0f172a; }
+      .subtitle { font-size: 13.5px; font-weight: 500; fill: #475569; }
+      .layer-title { font-size: 13.5px; font-weight: 700; }
+      .card-title { font-size: 14px; font-weight: 700; fill: #0f172a; }
+      .card-body { font-size: 12px; font-weight: 500; fill: #334155; }
+      .card-muted { font-size: 11px; font-weight: 500; fill: #64748b; }
+      .stage-title { font-size: 13.5px; font-weight: 700; }
+      .bullet { font-size: 12px; font-weight: 500; fill: #1e293b; }
+      .cli-name { font-size: 13.5px; font-weight: 700; fill: #0f172a; }
+      .cli-sub { font-size: 11px; font-weight: 500; fill: #475569; }
+      .badge-text { font-size: 11px; font-weight: 600; fill: #334155; }
+      .loop-text { font-size: 11.5px; font-weight: 600; fill: #0f766e; }
+    </style>
+    <linearGradient id="bg-grad-zh" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#f8fafc"/>
+      <stop offset="100%" stop-color="#f1f5f9"/>
+    </linearGradient>
+    <linearGradient id="header-bar-zh" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#4f46e5"/>
+      <stop offset="50%" stop-color="#0d9488"/>
+      <stop offset="100%" stop-color="#059669"/>
+    </linearGradient>
+    <filter id="shadow-zh" x="-2%" y="-4%" width="104%" height="112%">
+      <feDropShadow dx="0" dy="2" stdDeviation="3" flood-color="#0f172a" flood-opacity="0.06"/>
+    </filter>
+    <marker id="arrow-slate-zh" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#475569"/>
+    </marker>
+    <marker id="arrow-indigo-zh" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#4f46e5"/>
+    </marker>
+    <marker id="arrow-teal-zh" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#0d9488"/>
+    </marker>
+  </defs>
+
+  <!-- Background -->
+  <rect x="0" y="0" width="1440" height="880" fill="url(#bg-grad-zh)"/>
+  <rect x="0" y="0" width="1440" height="5" fill="url(#header-bar-zh)"/>
+
+  <!-- Header -->
+  <text x="720" y="44" text-anchor="middle" class="font title">V0x v0.2.0 — Skill-First + 确定性原子 CLI 全景架构</text>
+  <text x="720" y="70" text-anchor="middle" class="font subtitle">零 LLM SDK  ·  零 MCP  ·  全新子智能体上下文隔离  ·  8 语言 Tree-sitter AST 引擎</text>
+
+  <!-- ================= LAYER 1: ORCHESTRATION ================= -->
+  <rect x="44" y="96" width="1352" height="156" rx="14" fill="#eef2ff" stroke="#818cf8" stroke-width="1.6"/>
+  <rect x="64" y="109" width="10" height="10" rx="2" fill="#4f46e5"/>
+  <text x="82" y="119" class="font layer-title" fill="#3730a3">上层编排层 — 宿主智能体 + 渐进式 Skill（v0x/skill/）</text>
+
+  <!-- Card 1: Host Agents -->
+  <rect x="64" y="134" width="332" height="98" rx="10" fill="#ffffff" stroke="#c7d2fe" stroke-width="1.4" filter="url(#shadow-zh)"/>
+  <text x="84" y="162" class="font card-title">宿主智能体（原生认证与代理）</text>
+  <text x="84" y="186" class="font card-body">Antigravity  ·  Claude Code</text>
+  <text x="84" y="206" class="font card-body">Cursor  ·  Codex</text>
+
+  <!-- Arrow 1->2 -->
+  <line x1="396" y1="183" x2="424" y2="183" stroke="#4f46e5" stroke-width="2" marker-end="url(#arrow-indigo-zh)"/>
+
+  <!-- Card 2: Progressive Skill Pack -->
+  <rect x="428" y="134" width="372" height="98" rx="10" fill="#ffffff" stroke="#c7d2fe" stroke-width="1.4" filter="url(#shadow-zh)"/>
+  <text x="448" y="162" class="font card-title">渐进式 Skill 协议包（按需加载）</text>
+  <text x="448" y="186" class="mono card-body">SKILL.md + references/*.md</text>
+  <rect x="448" y="198" width="64" height="22" rx="11" fill="#e0e7ff"/>
+  <text x="480" y="213" text-anchor="middle" class="font badge-text" fill="#3730a3">audit</text>
+  <rect x="520" y="198" width="90" height="22" rx="11" fill="#e0e7ff"/>
+  <text x="565" y="213" text-anchor="middle" class="font badge-text" fill="#3730a3">brownfield</text>
+  <rect x="618" y="198" width="88" height="22" rx="11" fill="#e0e7ff"/>
+  <text x="662" y="213" text-anchor="middle" class="font badge-text" fill="#3730a3">greenfield</text>
+
+  <!-- Arrow 2->3 -->
+  <line x1="800" y1="183" x2="828" y2="183" stroke="#4f46e5" stroke-width="2" marker-end="url(#arrow-indigo-zh)"/>
+
+  <!-- Card 3: 6 Isolated Sub-Agents -->
+  <rect x="832" y="134" width="544" height="98" rx="10" fill="#ffffff" stroke="#c7d2fe" stroke-width="1.4" filter="url(#shadow-zh)"/>
+  <text x="852" y="162" class="font card-title">6 类全新隔离 Subagent（冷启动纯净上下文）</text>
+  <text x="852" y="186" class="font card-body">Agent 1 需求澄清  ·  Agent 2 构建与裁剪  ·  Agent 3 盲测逆向 PRD</text>
+  <text x="852" y="208" class="font card-body">Agent 4 字段级审计  ·  Agent 5 三窗口五级测试  ·  Agent 6 文档补齐</text>
+
+  <!-- Connector Layer 1 <-> Layer 2 -->
+  <line x1="460" y1="252" x2="460" y2="294" stroke="#475569" stroke-width="2" marker-end="url(#arrow-slate-zh)"/>
+  <line x1="980" y1="294" x2="980" y2="252" stroke="#475569" stroke-width="2" marker-end="url(#arrow-slate-zh)"/>
+  <rect x="520" y="261" width="400" height="24" rx="12" fill="#e2e8f0" stroke="#cbd5e1" stroke-width="1"/>
+  <text x="720" y="277" text-anchor="middle" class="font badge-text">确定性 Shell JSON 调用  &amp;  严格退出码（0 通过 / 1 阻断）</text>
+
+  <!-- ================= LAYER 2: 3-STAGE WORKFLOW ================= -->
+  <rect x="44" y="298" width="1352" height="330" rx="14" fill="#f0fdfa" stroke="#5eead4" stroke-width="1.6"/>
+  <rect x="64" y="311" width="10" height="10" rx="2" fill="#0d9488"/>
+  <text x="82" y="321" class="font layer-title" fill="#115e59">中层工作流 — 三阶段闭环收敛流程（含 Phase 0 存量真环境基线体检）</text>
+
+  <!-- Box 0: Phase 0 -->
+  <rect x="64" y="338" width="234" height="222" rx="10" fill="#fffbeb" stroke="#f59e0b" stroke-width="1.6" filter="url(#shadow-zh)"/>
+  <rect x="64" y="338" width="234" height="36" rx="10" fill="#fef3c7"/>
+  <rect x="64" y="362" width="234" height="12" fill="#fef3c7"/>
+  <text x="80" y="361" class="font stage-title" fill="#92400e">Phase 0 · 存量前置</text>
+  <text x="80" y="399" class="font bullet">• 真环境基线体检</text>
+  <text x="80" y="425" class="font bullet">• 归档存量测试套</text>
+  <text x="90" y="443" class="mono card-muted">tests-sandbox/legacy/</text>
+  <text x="80" y="471" class="font bullet">• 按依赖清单建纯净 Venv</text>
+  <text x="80" y="497" class="font bullet">• 保留宿主代理 / CLI 实测</text>
+  <text x="80" y="538" class="mono card-muted" fill="#b45309">v0x sandbox --profile live-e2e</text>
+
+  <!-- Arrow 0->1 -->
+  <line x1="298" y1="449" x2="324" y2="449" stroke="#475569" stroke-width="2" marker-end="url(#arrow-slate-zh)"/>
+
+  <!-- Box 1: Stage 1 -->
+  <rect x="328" y="338" width="280" height="222" rx="10" fill="#eff6ff" stroke="#3b82f6" stroke-width="1.6" filter="url(#shadow-zh)"/>
+  <rect x="328" y="338" width="280" height="36" rx="10" fill="#dbeafe"/>
+  <rect x="328" y="362" width="280" height="12" fill="#dbeafe"/>
+  <text x="344" y="361" class="font stage-title" fill="#1e40af">阶段一 · PRD V0 基线锚定</text>
+  <text x="344" y="399" class="font bullet">• 入口 A：绿地项目 0 → 1</text>
+  <text x="344" y="425" class="font bullet">• 入口 B：存量纯代码逆向初版</text>
+  <text x="344" y="451" class="font bullet">• Grill-me 边界反问澄清</text>
+  <text x="344" y="477" class="font bullet">• 统一 PRD Schema v1.0 锁定</text>
+  <text x="344" y="503" class="font bullet">• 只读 HTML 需求蓝图确认</text>
+  <text x="344" y="538" class="mono card-muted" fill="#1d4ed8">v0x prd validate | mindmap</text>
+
+  <!-- Arrow 1->2 -->
+  <line x1="608" y1="449" x2="634" y2="449" stroke="#475569" stroke-width="2" marker-end="url(#arrow-slate-zh)"/>
+
+  <!-- Box 2: Stage 2 -->
+  <rect x="638" y="338" width="414" height="222" rx="10" fill="#ffffff" stroke="#0d9488" stroke-width="1.8" filter="url(#shadow-zh)"/>
+  <rect x="638" y="338" width="414" height="36" rx="10" fill="#ccfbf1"/>
+  <rect x="638" y="362" width="414" height="12" fill="#ccfbf1"/>
+  <text x="654" y="361" class="font stage-title" fill="#115e59">阶段二 · 收敛闭环（V1 → VN）</text>
+  <text x="654" y="399" class="font bullet">1. 纯代码净化剥离 → pure-baseline Worktree</text>
+  <text x="654" y="425" class="font bullet">2. 模块级切片 + 1-hop 上下游接口契约</text>
+  <text x="654" y="451" class="font bullet">3. 3 窗口 5 级测试（5A: L1+2 · 5B: L3+4 · 5C: 黑盒 E2E）</text>
+  <text x="654" y="477" class="font bullet">4. 连续两轮未改且通过 → 模块自动冻结</text>
+  <text x="654" y="503" class="font bullet">5. 盲测逆向 PRD Vn（屏蔽 PRD V0 / 注释 / 文档）</text>
+  <text x="654" y="529" class="font bullet">6. 键级双重 Diff（Vn vs Vn-1 与 Vn vs V0）HTML</text>
+
+  <!-- Loop-back arrow under Stage 2 -->
+  <path d="M 960 560 L 960 594 Q 960 606 948 606 L 742 606 Q 730 606 730 594 L 730 565" fill="none" stroke="#0d9488" stroke-width="2" marker-end="url(#arrow-teal-zh)"/>
+  <rect x="698" y="586" width="294" height="22" rx="11" fill="#ccfbf1" stroke="#5eead4" stroke-width="1"/>
+  <text x="845" y="601" text-anchor="middle" class="font loop-text">双向补齐 / 裁剪直至相邻稳态且对齐度 ≥ θ</text>
+
+  <!-- Arrow 2->3 -->
+  <line x1="1052" y1="449" x2="1078" y2="449" stroke="#475569" stroke-width="2" marker-end="url(#arrow-slate-zh)"/>
+
+  <!-- Box 3: Stage 3 -->
+  <rect x="1082" y="338" width="294" height="222" rx="10" fill="#ecfdf5" stroke="#10b981" stroke-width="1.6" filter="url(#shadow-zh)"/>
+  <rect x="1082" y="338" width="294" height="36" rx="10" fill="#d1fae5"/>
+  <rect x="1082" y="362" width="294" height="12" fill="#d1fae5"/>
+  <text x="1098" y="361" class="font stage-title" fill="#065f46">阶段三 · 冻结与交付</text>
+  <text x="1098" y="399" class="font bullet">• 最终纯代码 AST 冻结锁定</text>
+  <text x="1098" y="425" class="font bullet">• Agent 6 工程文档补齐</text>
+  <text x="1108" y="443" class="font card-muted">（存量项目仅做增量校对）</text>
+  <text x="1098" y="471" class="font bullet">• Hook 4 零逻辑漂移校验</text>
+  <text x="1098" y="497" class="font bullet">• Hook 5 隐私 / 凭证门禁</text>
+  <text x="1098" y="523" class="font bullet">• 全链路 HTML 追溯脑图交付</text>
+
+  <!-- Connector Layer 2 <-> Layer 3 -->
+  <line x1="720" y1="628" x2="720" y2="658" stroke="#475569" stroke-width="2" marker-start="url(#arrow-slate-zh)" marker-end="url(#arrow-slate-zh)"/>
+
+  <!-- ================= LAYER 3: ATOMIC CLI FOUNDATION ================= -->
+  <rect x="44" y="662" width="1352" height="190" rx="14" fill="#f1f5f9" stroke="#94a3b8" stroke-width="1.6"/>
+  <rect x="64" y="675" width="10" height="10" rx="2" fill="#334155"/>
+  <text x="82" y="685" class="font layer-title" fill="#1e293b">底层确定性原子 CLI 工具箱 — 零 LLM / 零 MCP</text>
+
+  <!-- 7 CLI Tool Cards -->
+  <g filter="url(#shadow-zh)">
+    <rect x="64" y="702" width="176" height="78" rx="9" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.3"/>
+    <text x="152" y="732" text-anchor="middle" class="mono cli-name">v0x strip</text>
+    <text x="152" y="756" text-anchor="middle" class="font cli-sub">纯代码剥离 + Hook 1</text>
+
+    <rect x="253" y="702" width="176" height="78" rx="9" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.3"/>
+    <text x="341" y="732" text-anchor="middle" class="mono cli-name">v0x slice</text>
+    <text x="341" y="756" text-anchor="middle" class="font cli-sub">AST + 1-hop 契约</text>
+
+    <rect x="443" y="702" width="176" height="78" rx="9" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.3"/>
+    <text x="531" y="732" text-anchor="middle" class="mono cli-name">v0x sandbox</text>
+    <text x="531" y="756" text-anchor="middle" class="font cli-sub">isolated | live-e2e</text>
+
+    <rect x="632" y="702" width="176" height="78" rx="9" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.3"/>
+    <text x="720" y="732" text-anchor="middle" class="mono cli-name">v0x prd</text>
+    <text x="720" y="756" text-anchor="middle" class="font cli-sub">Schema / Diff / HTML</text>
+
+    <rect x="821" y="702" width="176" height="78" rx="9" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.3"/>
+    <text x="909" y="732" text-anchor="middle" class="mono cli-name">v0x freeze</text>
+    <text x="909" y="756" text-anchor="middle" class="font cli-sub">冻结锁 / Hook 4</text>
+
+    <rect x="1011" y="702" width="176" height="78" rx="9" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.3"/>
+    <text x="1099" y="732" text-anchor="middle" class="mono cli-name">v0x privacy</text>
+    <text x="1099" y="756" text-anchor="middle" class="font cli-sub">Hook 3/5 分级门禁</text>
+
+    <rect x="1200" y="702" width="176" height="78" rx="9" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.3"/>
+    <text x="1288" y="732" text-anchor="middle" class="mono cli-name">v0x setup</text>
+    <text x="1288" y="756" text-anchor="middle" class="font cli-sub">多宿主 Skill 安装</text>
+  </g>
+
+  <!-- Base Bar: Tree-sitter -->
+  <rect x="64" y="796" width="1312" height="40" rx="8" fill="#1e293b"/>
+  <text x="720" y="821" text-anchor="middle" class="font" font-size="13" font-weight="600" fill="#f8fafc">8 语言 Tree-sitter AST 引擎：  Python  ·  TypeScript  ·  JavaScript  ·  Go  ·  Rust  ·  Java  ·  C  ·  C++</text>
+</svg>
