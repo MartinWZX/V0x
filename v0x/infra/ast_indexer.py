@@ -654,3 +654,183 @@ def compute_contract_hash(tier: TestTier, target_id: str, v0_prd: PRDSpec) -> st
 
     canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(f"{tier.value}:{target_id}:{canonical}".encode("utf-8")).hexdigest()
+
+
+def collect_1hop_neighbor_contracts(
+    target_modules: Sequence[str],
+    ast_index: ASTIndex,
+) -> dict[str, Any]:
+    """Collect compact public interface contracts of direct upstream & downstream modules (1-hop)."""
+    targets = {m.replace("\\", "/") for m in target_modules}
+    upstream: set[str] = set()
+    downstream: set[str] = set()
+
+    for mid in targets:
+        for dep in ast_index.module_dependencies.get(mid, set()):
+            if dep not in targets and dep not in ast_index.empty_package_markers:
+                downstream.add(dep)
+    for mod, deps in ast_index.module_dependencies.items():
+        if mod not in targets and mod not in ast_index.empty_package_markers and (deps & targets):
+            upstream.add(mod)
+
+    neighbors = sorted(upstream | downstream)
+    contracts: dict[str, dict[str, Any]] = {}
+    rendered_lines: list[str] = []
+
+    for n_mod in neighbors:
+        direction = (
+            "upstream+downstream"
+            if (n_mod in upstream and n_mod in downstream)
+            else ("upstream" if n_mod in upstream else "downstream")
+        )
+        type_dtos: list[str] = []
+        pub_sigs: list[str] = []
+        for eid, ent in sorted(ast_index.entities.items()):
+            if ent.file_path != n_mod:
+                continue
+            if ent.entity_type == "type_container" and ent.visibility == "public":
+                tinfo = ast_index.type_fields.get(eid)
+                if tinfo and tinfo.dto_summary:
+                    type_dtos.append(tinfo.dto_summary)
+                elif eid in ast_index.signatures:
+                    pub_sigs.append(ast_index.signatures[eid])
+            elif ent.entity_type == "function" and ent.visibility == "public" and eid in ast_index.signatures:
+                pub_sigs.append(ast_index.signatures[eid])
+
+        contracts[n_mod] = {
+            "direction": direction,
+            "public_types": type_dtos,
+            "public_signatures": pub_sigs,
+        }
+        block_lines = [f"# Interface contract ({direction}): {n_mod}"]
+        for dto in type_dtos:
+            block_lines.extend(f"  {ln}" for ln in dto.splitlines())
+        for sig in pub_sigs:
+            block_lines.append(f"  {sig}")
+        if len(block_lines) > 1:
+            rendered_lines.append("\n".join(block_lines))
+
+    return {
+        "upstream_modules": sorted(upstream),
+        "downstream_modules": sorted(downstream),
+        "contracts": contracts,
+        "rendered_text": "\n\n".join(rendered_lines),
+    }
+
+
+def build_module_slice_bundle(
+    pure_dir: Path,
+    ast_index: ASTIndex,
+    *,
+    target_modules: Sequence[str] | None = None,
+    with_1hop: bool = True,
+) -> dict[str, Any]:
+    """Build a compact module-level pure-code slice bundle with optional 1-hop interface contracts."""
+    resolved_pure = Path(pure_dir).resolve(strict=False)
+    all_non_empty = sorted(
+        rel for rel in ast_index.source_files if rel not in ast_index.empty_package_markers
+    )
+    selected = (
+        sorted({m.replace("\\", "/") for m in target_modules if m.strip()})
+        if target_modules is not None
+        else all_non_empty
+    )
+    missing = [m for m in selected if m not in ast_index.module_ast_hashes]
+    valid = [m for m in selected if m in ast_index.module_ast_hashes]
+
+    target_entries: list[dict[str, Any]] = []
+    total_chars = 0
+    for mid in valid:
+        fp = resolved_pure / mid
+        pure_src = fp.read_text(encoding="utf-8", errors="replace") if fp.is_file() else ""
+        total_chars += len(pure_src)
+        mod_fp = ast_index.entities.get(mid)
+        direct_down = sorted(ast_index.module_dependencies.get(mid, set()))
+        direct_up = sorted(
+            other for other, deps in ast_index.module_dependencies.items() if mid in deps and other != mid
+        )
+        mod_entities = [
+            {
+                "entity_id": eid,
+                "entity_type": ent.entity_type,
+                "visibility": ent.visibility,
+                "signature": ast_index.signatures.get(eid, ""),
+                "start_line": ent.start_line,
+                "end_line": ent.end_line,
+                "self_hash": ent.self_hash,
+            }
+            for eid, ent in sorted(ast_index.entities.items())
+            if ent.file_path == mid and ent.entity_type in ("function", "type_container")
+        ]
+        target_entries.append(
+            {
+                "file_path": mid,
+                "language": mod_fp.language if mod_fp else "unknown",
+                "module_ast_hash": ast_index.module_ast_hashes.get(mid, ""),
+                "pure_source": pure_src,
+                "entities": mod_entities,
+                "direct_upstream": direct_up,
+                "direct_downstream": direct_down,
+            }
+        )
+
+    neighbor_info: dict[str, Any] = {
+        "upstream_modules": [],
+        "downstream_modules": [],
+        "contracts": {},
+        "rendered_text": "",
+    }
+    if with_1hop and valid:
+        neighbor_info = collect_1hop_neighbor_contracts(valid, ast_index)
+        total_chars += len(neighbor_info["rendered_text"])
+
+    return {
+        "target_modules": target_entries,
+        "missing_modules": missing,
+        "neighbor_contracts": neighbor_info["contracts"],
+        "neighbor_contracts_text": neighbor_info["rendered_text"],
+        "upstream_modules": neighbor_info["upstream_modules"],
+        "downstream_modules": neighbor_info["downstream_modules"],
+        "total_chars": total_chars,
+    }
+
+
+def compute_changed_modules_since(
+    repo_root: Path,
+    since_ref: str,
+    ast_index: ASTIndex,
+) -> dict[str, Any]:
+    """Compute changed source modules since a git ref and their 1-hop impacted neighbors."""
+    import subprocess
+
+    resolved_root = Path(repo_root).resolve(strict=False)
+    proc = subprocess.run(
+        ["git", "-c", "core.quotepath=false", "diff", "--name-only", since_ref, "--"],
+        cwd=str(resolved_root),
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"git diff failed for ref {since_ref!r}: {proc.stderr.strip()}")
+
+    raw_changed = sorted({ln.strip().replace("\\", "/") for ln in proc.stdout.splitlines() if ln.strip()})
+    known_sources = set(ast_index.source_files)
+    changed_modules = sorted(p for p in raw_changed if p in known_sources and p not in ast_index.empty_package_markers)
+
+    impacted_1hop: set[str] = set()
+    for mid in changed_modules:
+        impacted_1hop.update(ast_index.module_dependencies.get(mid, set()))
+    for mod, deps in ast_index.module_dependencies.items():
+        if deps & set(changed_modules):
+            impacted_1hop.add(mod)
+    impacted_1hop -= set(changed_modules)
+    impacted_1hop -= ast_index.empty_package_markers
+
+    return {
+        "since_ref": since_ref,
+        "changed_files": raw_changed,
+        "changed_modules": changed_modules,
+        "impacted_1hop_modules": sorted(impacted_1hop),
+    }

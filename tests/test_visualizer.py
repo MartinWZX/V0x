@@ -78,10 +78,10 @@ def test_mindmap_embeds_real_privacy_scanner_cli_and_xss_payload_zero_exemption(
     xss_payload = "</script><img src=x onerror=alert(1)>\u2028\u2029"
     model_nodes = [
         MindmapNodeMeta(
-            entity_id="v0x/cli.py::publish_cmd",
+            entity_id="v0x/cli.py::privacy_cmd",
             parent_entity_id="v0x/cli.py",
             node_kind="function",
-            label="publish_cmd",
+            label="privacy_cmd",
             file_relpath="v0x/cli.py",
             start_line=999,
             end_line=1050,
@@ -122,8 +122,8 @@ def test_mindmap_embeds_real_privacy_scanner_cli_and_xss_payload_zero_exemption(
     assert "submodule::v0x/infra" in nodes_by_id
     assert nodes_by_id["v0x/infra/privacy_scanner.py"]["parent_entity_id"] == "submodule::v0x/infra"
     assert any(n["node_kind"] == "variable" for n in data["nodes"])  # type: ignore[union-attr]
-    pub_node = nodes_by_id["v0x/cli.py::publish_cmd"]
-    real_fp = ast_idx.entities["v0x/cli.py::publish_cmd"]
+    pub_node = nodes_by_id["v0x/cli.py::privacy_cmd"]
+    real_fp = ast_idx.entities["v0x/cli.py::privacy_cmd"]
     assert pub_node["start_line"] == real_fp.start_line and pub_node["start_line"] != 999
     assert pub_node["end_line"] == real_fp.end_line
     assert pub_node["downstream_entity_ids"] == real_fp.direct_downstream_ids

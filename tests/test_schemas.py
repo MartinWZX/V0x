@@ -6,26 +6,22 @@ import pytest
 from pydantic import ValidationError
 
 from v0x.core.schemas import (
-    ArtifactSubmissionResult,
-    AutopilotSummary,
-    BootstrapAuditReport,
     BoundarySpec,
     CrossModuleFlowSpec,
-    DispatchStatus,
     DualDiffReport,
     EntityFingerprint,
+    FreezeLockRecord,
     FunctionSpec,
     HookExecutionResult,
     MilestonePublishRecord,
     MockInspectionResult,
+    ModuleFreezeRecord,
     ModuleSpec,
-    PRDPatchProposal,
     PRDSpec,
-    PatchCommitReport,
     PatchWorkOrder,
-    SessionState,
-    SubAgentDispatchPacket,
-    SubAgentRole,
+    PrivacyScanReport,
+    PrivacyViolation,
+    SessionManifest,
     TestCaseExecution,
     TestTier,
     TierTestReport,
@@ -248,16 +244,6 @@ def test_tier_test_report_and_patch_contracts() -> None:
             action_items=["fix"],
         )
 
-    with pytest.raises(ValidationError):
-        PatchCommitReport(
-            round_num=1,
-            workspace_relpath=".v0x/wt/s1",
-            modified_files=[],
-            created_files=[],
-            deleted_files=[],
-            confirmed_no_frozen_entity_touched=True,
-        )
-
 
 def test_milestone_publish_record_remote_url_validation() -> None:
     def _make(url: str) -> MilestonePublishRecord:
@@ -303,64 +289,44 @@ def test_milestone_publish_record_remote_url_validation() -> None:
             _make(bad)
 
 
-def test_bootstrap_audit_and_autopilot_and_dispatch_schemas() -> None:
-    audit = BootstrapAuditReport(
-        host_skill_version="0.0.1",
-        target_repo_baseline_sha="abcdef1",
-        total_convergence_rounds=2,
-        post_round_1_cache_hits=3,
-        post_round_1_total_checks=4,
-        cache_hit_ratio_after_round_1=0.75,
-        hooks_triggered_counts={"Hook1": 2},
-        defects_discovered_and_fixed=["fixed edge case"],
-        final_ast_integrity_verified=True,
-        privacy_audit_passed=True,
-        mindmap_artifact_relpath="docs/bootstrap_audit/mindmap.html",
-        theory_feasibility_verdict="VALIDATED",
+def test_freeze_manifest_and_privacy_severity_schemas() -> None:
+    lock = FreezeLockRecord(
+        pure_tree_hash="a" * 64,
+        functional_assets_hash="b" * 64,
+        source_files=["calc.py"],
+        module_ast_hashes={"calc.py": "c" * 64},
+        entity_self_hashes={"calc.py::add": "d" * 64},
     )
-    assert audit.cache_hit_ratio_after_round_1 == 0.75
+    assert lock.source_files == ["calc.py"]
 
+    manifest = SessionManifest(session_id="s1", mode="audit", round_num=1)
+    assert manifest.mode == "audit"
+
+    rec = ModuleFreezeRecord(module_id="calc.py", is_frozen=True, consecutive_unchanged_passed_rounds=2, frozen_at_round=2)
+    assert rec.is_frozen is True
+
+    warn_v = PrivacyViolation(
+        category="pii_data",
+        severity="warning",
+        file_relpath="tests/test_demo.py",
+        line_number=3,
+        redacted_snippet="test...<REDACTED>...ocal",
+    )
+    warn_rep = PrivacyScanReport(passed=True, scanned_files_count=1, violations=[warn_v])
+    assert warn_rep.warnings_count == 1 and warn_rep.errors_count == 0
+
+    err_v = PrivacyViolation(
+        category="local_abs_path",
+        severity="error",
+        file_relpath="README.md",
+        line_number=1,
+        redacted_snippet="/hom...<REDACTED>...user",
+    )
     with pytest.raises(ValidationError):
-        BootstrapAuditReport(
-            host_skill_version="0.0.1",
-            target_repo_baseline_sha="abcdef1",
-            total_convergence_rounds=1,
-            post_round_1_cache_hits=1,
-            post_round_1_total_checks=2,
-            cache_hit_ratio_after_round_1=0.9,
-            hooks_triggered_counts={},
-            defects_discovered_and_fixed=[],
-            final_ast_integrity_verified=True,
-            privacy_audit_passed=True,
-            mindmap_artifact_relpath="docs/bootstrap_audit/mindmap.html",
-            theory_feasibility_verdict="VALIDATED",
-        )
-
-    summary = AutopilotSummary(
-        session_id="s1",
-        mode="greenfield",
-        driver_name="mock",
-        final_state=SessionState.COMPLETED,
-        total_steps=5,
-        total_rounds=1,
-        converged=True,
-        visual_report_relpath=".v0x/sessions/s1/report.html",
-        mindmap_relpath="docs/v0x_audit/mindmap.html",
-    )
-    assert summary.converged
+        PrivacyScanReport(passed=True, scanned_files_count=1, violations=[err_v])
 
     with pytest.raises(ValidationError):
         HookExecutionResult(hook_name="Hook1", passed=True, message="bad", blocked_items=["x"])
-
-    with pytest.raises(ValidationError):
-        ArtifactSubmissionResult(
-            session_id="s1",
-            dispatch_id=None,
-            dispatch_status=None,
-            accepted=True,
-            idempotent_replay=True,
-            current_state=SessionState.INIT,
-        )
 
     with pytest.raises(ValidationError):
         DualDiffReport(
@@ -374,26 +340,6 @@ def test_bootstrap_audit_and_autopilot_and_dispatch_schemas() -> None:
             is_converged=True,
         )
 
-    pkt = SubAgentDispatchPacket(
-        dispatch_id="d1",
-        batch_id="b1",
-        session_id="s1",
-        round_num=0,
-        agent_role=SubAgentRole.AGENT_1A_DECOMPOSER,
-        execution_workspace_relpath=".v0x/sessions/s1",
-        write_mode="read_only",
-        system_prompt="sys",
-        user_prompt="usr",
-        expected_schema_name="ReviewOutput",
-        expected_json_schema={},
-    )
-    assert pkt.requires_clean_subagent is True
-    assert DispatchStatus.PENDING.value == "PENDING"
-    assert PRDPatchProposal(
-        base_prd_sha256="a" * 64,
-        target_version_tag="draft-1",
-        target_source_mode="greenfield",
-    ).target_version_tag == "draft-1"
     assert TypeContainerSpec(
         entity_id="a.py::Foo",
         name="Foo",
@@ -411,40 +357,6 @@ def test_version_fallback_without_dist_info(monkeypatch: pytest.MonkeyPatch) -> 
         raise metadata.PackageNotFoundError("v0x")
 
     monkeypatch.setattr(metadata, "version", _raise)
-    assert v0x._resolve_version() == "0.1.0"
-
-
-def test_review_outputs_enforce_100_percent_readiness_biconditional() -> None:
-    from v0x.core.schemas import ClarifyingQuestion, ReviewOutput, ReviewPatchOutput
-
-    q = ClarifyingQuestion(
-        question_id="q1",
-        category="boundary",
-        question="Define edge behavior?",
-        why_it_matters="Removes ambiguity",
-        suggested_options=["A", "B"],
-    )
-    prd = _sample_prd()
-    patch = PRDPatchProposal(
-        base_prd_sha256="a" * 64,
-        target_version_tag="draft-1",
-        target_source_mode="greenfield",
-    )
-
-    # 100% with zero blind spots -> valid
-    assert ReviewOutput(decomposed_prd=prd, blind_spots=[], readiness_score=100).readiness_score == 100
-    assert ReviewPatchOutput(prd_patch=patch, blind_spots=[], readiness_score=100).readiness_score == 100
-
-    # 100% with remaining blind spots -> rejected
-    with pytest.raises(ValidationError, match="100"):
-        ReviewOutput(decomposed_prd=prd, blind_spots=[q], readiness_score=100)
-    with pytest.raises(ValidationError, match="100"):
-        ReviewPatchOutput(prd_patch=patch, blind_spots=[q], readiness_score=100)
-
-    # < 100% with empty blind spots -> rejected
-    with pytest.raises(ValidationError, match="100"):
-        ReviewOutput(decomposed_prd=prd, blind_spots=[], readiness_score=95)
-    with pytest.raises(ValidationError, match="100"):
-        ReviewPatchOutput(prd_patch=patch, blind_spots=[], readiness_score=95)
+    assert v0x._resolve_version() == "0.2.0"
 
 

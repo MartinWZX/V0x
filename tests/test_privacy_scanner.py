@@ -260,3 +260,39 @@ def test_sanitize_remote_url_precision() -> None:
         sanitize_remote_url("git" + "@:org/r.git")
     with pytest.raises(ValueError):
         sanitize_remote_url("github.com:")
+
+
+def test_fixture_warning_grading_vs_strict_all(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "tests").mkdir()
+    _git(repo, "init", "-b", "main")
+
+    pem_header = "-" * 5 + "BEGIN PRIVATE KEY" + "-" * 5
+    fake_email = "tester" + "@" + "example.local"
+    (repo / "tests" / "test_sample.py").write_text(
+        f'EMAIL = "{fake_email}"\nPEM = "{pem_header}"\n',
+        encoding="utf-8",
+    )
+    (repo / "app.py").write_text("x = 1\n", encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-m", "init")
+
+    # Default mode: synthetic fixture email & PEM header are downgraded to warning -> passed=True
+    rep_default = scan_repository_privacy(repo)
+    assert rep_default.passed is True
+    assert rep_default.errors_count == 0
+    assert rep_default.warnings_count == 2
+    assert all(v.severity == "warning" for v in rep_default.violations)
+
+    # strict_all=True: all violations remain blocking errors
+    rep_strict = scan_repository_privacy(repo, strict_all=True)
+    assert rep_strict.passed is False
+    assert rep_strict.errors_count == 2
+
+    # Real local absolute path inside tests/ MUST STILL BE error even in default mode!
+    bad_path = "/" + "home" + "/alice/secret"
+    (repo / "tests" / "test_sample.py").write_text(f'P = "{bad_path}"\n', encoding="utf-8")
+    rep_abs = scan_repository_privacy(repo)
+    assert rep_abs.passed is False
+    assert any(v.category == "local_abs_path" and v.severity == "error" for v in rep_abs.violations)

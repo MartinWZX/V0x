@@ -34,6 +34,17 @@ INFRA_MANIFEST_GLOBS: tuple[str, ...] = (
     "CMakeLists.txt",
     "Makefile",
     "meson.build",
+    "pytest.ini",
+    "tox.ini",
+    "config.yaml",
+    "config.yml",
+    "**/config.yaml",
+    "**/config.yml",
+    ".env.example",
+    ".env.sample",
+    ".env.template",
+    "run.sh",
+    "scripts/*.sh",
     ".v0x-adapters.yaml",
     ".v0x-publish.yaml",
     "**/.v0x-adapters.yaml",
@@ -44,7 +55,7 @@ INFRA_MANIFEST_GLOBS: tuple[str, ...] = (
 )
 
 RUNTIME_STATIC_ASSET_GLOBS: tuple[str, ...] = (
-    "v0x/prompts/templates/**",
+    "v0x/skill/**",
     "v0x/integrations/manifests/**",
     "v0x/templates/**",
 )
@@ -96,7 +107,9 @@ class StripError(RuntimeError):
 
 def _glob_to_regex(pattern: str) -> re.Pattern[str]:
     """Compile a POSIX glob pattern with deterministic recursive `**` support (Python 3.11+)."""
-    norm = pattern.replace("\\", "/").lstrip("./")
+    norm = pattern.replace("\\", "/")
+    while norm.startswith("./"):
+        norm = norm[2:]
     i = 0
     n = len(norm)
     out: list[str] = ["^"]
@@ -187,6 +200,7 @@ class StripResult:
     infra_manifest_files: list[str] = field(default_factory=list)
     static_asset_files: list[str] = field(default_factory=list)
     dropped_files: list[str] = field(default_factory=list)
+    archived_test_files: list[str] = field(default_factory=list)
     functional_assets_hash: str = ""
     pure_tree_hash: str = ""
     detected_stubs: list[str] = field(default_factory=list)
@@ -383,10 +397,12 @@ def strip_workspace_to_pure(
     prune_dead_private: bool = False,
     detect_stubs: bool = False,
     extra_test_dirs: Sequence[str] = ("tests_v0x",),
+    archive_tests_dir: Path | None = None,
 ) -> StripResult:
     """Strip comments, docs, and bundled tests from source_root into dest_pure_dir."""
     resolved_src = Path(source_root).resolve(strict=False)
     resolved_dst = Path(dest_pure_dir).resolve(strict=False)
+    resolved_archive = Path(archive_tests_dir).resolve(strict=False) if archive_tests_dir is not None else None
     reg = registry or AdapterRegistry(resolved_src)
 
     infra_globs = tuple(INFRA_MANIFEST_GLOBS) + tuple(extra_infra_globs)
@@ -395,11 +411,14 @@ def strip_workspace_to_pure(
     test_dir_set = {d.strip().strip("/").replace("\\", "/") for d in extra_test_dirs if d.strip()}
 
     resolved_dst.mkdir(parents=True, exist_ok=True)
+    if resolved_archive is not None:
+        resolved_archive.mkdir(parents=True, exist_ok=True)
 
     source_files: list[str] = []
     infra_files: list[str] = []
     static_files: list[str] = []
     dropped_files: list[str] = []
+    archived_test_files: list[str] = []
 
     for dirpath, dirnames, filenames in os.walk(resolved_src, followlinks=False):
         # Bidirectionally prune .git, build/cache dirs, and archived test dirs from BOTH dirnames and filenames
@@ -454,6 +473,11 @@ def strip_workspace_to_pure(
                 continue
 
             if adapter.is_bundled_test_file(rel, raw_bytes):
+                if resolved_archive is not None:
+                    arch_path = resolved_archive / rel
+                    arch_path.parent.mkdir(parents=True, exist_ok=True)
+                    arch_path.write_bytes(raw_bytes)
+                    archived_test_files.append(rel)
                 dropped_files.append(rel)
                 continue
 
@@ -467,6 +491,7 @@ def strip_workspace_to_pure(
     infra_files.sort()
     static_files.sort()
     dropped_files.sort()
+    archived_test_files.sort()
 
     detected_stubs: list[str] = []
     removed_dead_code: list[str] = []
@@ -490,6 +515,7 @@ def strip_workspace_to_pure(
         infra_manifest_files=infra_files,
         static_asset_files=static_files,
         dropped_files=dropped_files,
+        archived_test_files=archived_test_files,
         functional_assets_hash=functional_assets_hash,
         pure_tree_hash=pure_tree_hash,
         detected_stubs=detected_stubs,

@@ -1,4 +1,4 @@
-"""Language-agnostic strongly typed isomorphic schemas and validators for V0x."""
+"""Language-agnostic strongly typed schemas and validators for V0x v0.2.0 deterministic toolkit."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, Field, model_validator
 
-ExecutionMode = Literal["greenfield", "brownfield", "self_bootstrap"]
+ExecutionMode = Literal["audit", "greenfield", "brownfield", "self_bootstrap"]
 
 DEFAULT_ALIGNMENT_THRESHOLD: float = 98.0
 DEFAULT_FREEZE_CONSECUTIVE_ROUNDS: int = 2
@@ -77,42 +77,7 @@ def extract_base_symbol_name(entity_id: str) -> str:
 
 
 # ==========================================
-# 0. Complete State Machine & Dispatch Lifecycle Enums
-# ==========================================
-
-
-class SessionState(str, Enum):
-    INIT = "INIT"
-    BROWNFIELD_REVERSING = "BROWNFIELD_REVERSING"
-    REFINING_DECOMPOSING = "REFINING_DECOMPOSING"
-    AWAITING_HUMAN_REFINEMENT = "AWAITING_HUMAN_REFINEMENT"
-    REFINING_DISTILLING = "REFINING_DISTILLING"
-    BUILDING_GREENFIELD = "BUILDING_GREENFIELD"
-    EVOLVING_BROWNFIELD = "EVOLVING_BROWNFIELD"
-    TESTING_T1_FUNCTION = "TESTING_T1_FUNCTION"
-    TESTING_T2_TYPE = "TESTING_T2_TYPE"
-    TESTING_T3_CROSS_MODULE = "TESTING_T3_CROSS_MODULE"
-    TESTING_T4_MODULE = "TESTING_T4_MODULE"
-    REVERSING_VN = "REVERSING_VN"
-    JUDGING_SEMANTICS = "JUDGING_SEMANTICS"
-    TESTING_T5_E2E = "TESTING_T5_E2E"
-    PATCHING = "PATCHING"
-    PAUSED_FOR_HUMAN = "PAUSED_FOR_HUMAN"
-    ASSEMBLING_FINAL = "ASSEMBLING_FINAL"
-    COMPLETED = "COMPLETED"
-    ABORTED = "ABORTED"
-
-
-class DispatchStatus(str, Enum):
-    PENDING = "PENDING"
-    ACCEPTED = "ACCEPTED"
-    REJECTED_RETRYABLE = "REJECTED_RETRYABLE"
-    CANCELLED = "CANCELLED"
-    SUPERSEDED = "SUPERSEDED"
-
-
-# ==========================================
-# 1. Language-Agnostic Isomorphic PRD Spec (shared by v0 and vn)
+# 1. Unified PRD Schema (shared by v0 and vn)
 # ==========================================
 
 
@@ -127,7 +92,7 @@ class VariableSpec(BaseModel):
 class FunctionSpec(BaseModel):
     entity_id: str = Field(
         ...,
-        description="符合规范化消歧与跨文件接收者（去指针/去泛型、Rust Trait 仅取末尾简单名）语法的全局唯一键",
+        description="符合规范化消歧与跨文件接收者语法的全局唯一键",
     )
     name: str
     language: str = Field(
@@ -177,7 +142,6 @@ class ModuleSpec(BaseModel):
 
     @model_validator(mode="after")
     def validate_module_local_invariants(self) -> "ModuleSpec":
-        """Validate module-local invariants immediately for Map chunks and patch proposals."""
         _assert_safe_relpath(self.file_path, "模块")
         _assert_canonical_language(self.language, f"模块 ({self.entity_id}) language")
         if self.entity_id != self.file_path:
@@ -254,10 +218,10 @@ class CrossModuleFlowSpec(BaseModel):
 
 
 class BoundarySpec(BaseModel):
-    positive_boundaries: list[str] = Field(..., min_length=1, description="必须实现的核心功能与约束（正向边界，禁止空白项）")
+    positive_boundaries: list[str] = Field(..., min_length=1, description="必须实现的核心功能与约束（正向边界）")
     negative_boundaries: list[str] = Field(
         default_factory=list,
-        description="严禁实现的功能与过度设计（所有非逆向态 draft/v0 必填 >= 1 条非空项；仅 baseline/reverse_engineered 允许为空防幻觉）",
+        description="严禁实现的功能与过度设计（所有非逆向态 draft/v0 必填 >= 1 条非空项）",
     )
 
     @model_validator(mode="after")
@@ -269,20 +233,16 @@ class BoundarySpec(BaseModel):
 
 class PRDSpec(BaseModel):
     schema_version: str = Field("1.0")
-    version_tag: str = Field(..., description="由 protocol_broker 按权威状态机上下文校验：draft-k / baseline / v0 / v{n}")
+    version_tag: str = Field(..., description="版本标签：draft-k / baseline / v0 / v{n}")
     source_mode: Literal["greenfield", "brownfield", "reverse_engineered", "self_bootstrap"]
     project_name: str
-    target_languages: list[str] = Field(
-        ...,
-        min_length=1,
-        description="小写规范语言标识列表，严禁重复，且必须与 modules 中实际出现的语言集合完全一致",
-    )
+    target_languages: list[str] = Field(..., min_length=1, description="小写规范语言标识列表")
     business_goal: str = Field(..., description="一句话核心业务目标")
     boundaries: BoundarySpec
-    modules: list[ModuleSpec] = Field(..., min_length=1, description="仅限已注册 LanguageAdapter 识别的可执行源码模块")
+    modules: list[ModuleSpec] = Field(..., min_length=1, description="可执行源码模块列表")
     required_static_assets: list[str] = Field(
         default_factory=list,
-        description="仅限运行期必需的非源码功能静态资产 POSIX 相对路径（无重复、与 modules 严格互斥、不含 INFRA_MANIFEST_GLOBS 基建清单）",
+        description="运行期必需的非源码功能静态资产 POSIX 相对路径",
     )
     cross_module_flows: list[CrossModuleFlowSpec] = Field(default_factory=list)
     e2e_acceptance_scenarios: list[str] = Field(..., min_length=1)
@@ -294,7 +254,7 @@ class PRDSpec(BaseModel):
         _assert_non_blank_items(self.e2e_acceptance_scenarios, "PRDSpec.e2e_acceptance_scenarios")
         is_pure_reverse = (self.version_tag == "baseline") or (self.source_mode == "reverse_engineered")
         if not is_pure_reverse and len(self.boundaries.negative_boundaries) < 1:
-            raise ValueError("所有需求草案（draft-*）与黄金基准 v0（无论绿地/棕地/自举）必须包含至少 1 条明确的 negative_boundaries")
+            raise ValueError("所有需求草案（draft-*）与黄金基准 v0 必须包含至少 1 条明确的 negative_boundaries")
         if len(self.target_languages) != len(set(self.target_languages)):
             raise ValueError(f"target_languages 包含重复语言项: {self.target_languages}")
         for lang in self.target_languages:
@@ -346,7 +306,7 @@ class PRDSpec(BaseModel):
         for mod in self.modules:
             for dep in mod.dependencies:
                 if dep not in module_ids:
-                    raise ValueError(f"模块 ({mod.entity_id}) dependencies 引用了非仓库模块: {dep}（严禁列入第三方库或空包标记）")
+                    raise ValueError(f"模块 ({mod.entity_id}) dependencies 引用了非仓库模块: {dep}")
             for fn in mod.functions:
                 for callee in fn.calls:
                     if callee not in callable_or_type_ids:
@@ -380,29 +340,16 @@ def get_canonical_prd_json_schema() -> dict[str, Any]:
 
 
 # ==========================================
-# 2. Skill / MCP Protocol Dispatch, Idempotency & Status Recovery
+# 2. Hyperparameters, Hooks, Freezing & Session Manifest
 # ==========================================
 
 
-class SubAgentRole(str, Enum):
-    AGENT_1A_DECOMPOSER = "AGENT_1A_DECOMPOSER"
-    AGENT_1B_DISTILLER = "AGENT_1B_DISTILLER"
-    AGENT_1C_BROWNFIELD_REVERSE = "AGENT_1C_BROWNFIELD_REVERSE"
-    AGENT_2_PRIMARY_BUILDER = "AGENT_2_PRIMARY_BUILDER"
-    AGENT_3_TIERED_TESTER = "AGENT_3_TIERED_TESTER"
-    AGENT_4_PURE_CODE_REVERSE = "AGENT_4_PURE_CODE_REVERSE"
-    AGENT_5_SEMANTIC_JUDGE = "AGENT_5_SEMANTIC_JUDGE"
-    AGENT_6_FREEZE_AWARE_PATCHER = "AGENT_6_FREEZE_AWARE_PATCHER"
-    AGENT_7_FINAL_ASSEMBLER = "AGENT_7_FINAL_ASSEMBLER"
-
-
 class SessionHyperparams(BaseModel):
-    """Configurable session hyperparameters (PRD §2.2)."""
+    """Configurable session hyperparameters."""
 
     alignment_threshold: float = Field(DEFAULT_ALIGNMENT_THRESHOLD, ge=0.0, le=100.0)
     max_rounds: int = Field(6, ge=1, le=50)
     stagnation_limit: int = Field(2, ge=1, le=20)
-    max_retries: int = Field(3, ge=1, le=10)
     freeze_consecutive_rounds: int = Field(DEFAULT_FREEZE_CONSECUTIVE_ROUNDS, ge=1, le=10)
     archive_tests_dir: str = Field(DEFAULT_ARCHIVE_TESTS_DIR)
 
@@ -422,69 +369,28 @@ class ModuleFreezeRecord(BaseModel):
     last_ast_hash: str = ""
 
 
-class SubAgentDispatchPacket(BaseModel):
-    dispatch_id: str
-    batch_id: str = Field(..., description="并发批次号，用于原子汇聚同批次多个只读子智能体结果")
+class FreezeLockRecord(BaseModel):
+    """Deterministic Stage-3 AST and asset lock snapshot used by Hook 4 (`v0x freeze verify`)."""
+
+    pure_tree_hash: str = Field(..., min_length=1)
+    functional_assets_hash: str = Field("", description="Hash of runtime static assets & contract files")
+    source_files: list[str] = Field(default_factory=list)
+    required_static_assets: list[str] = Field(default_factory=list)
+    module_ast_hashes: dict[str, str] = Field(default_factory=dict)
+    entity_self_hashes: dict[str, str] = Field(default_factory=dict)
+
+
+class SessionManifest(BaseModel):
+    """Lightweight JSON session metadata replacing the legacy SQLite state ledger."""
+
     session_id: str
-    round_num: int = Field(..., ge=0)
-    agent_role: SubAgentRole
-    requires_clean_subagent: Literal[True] = True
-    test_window: Optional[Literal["5A_UNIT_TYPE", "5B_MODULE_FLOW", "5C_BLACKBOX_E2E"]] = None
-    execution_workspace_relpath: str = Field(
-        ...,
-        description="限定操作的 worktree 相对路径；无代码 worktree 的纯只读推理任务包统一填写 .v0x/sessions/<sid>",
-    )
-    write_mode: Literal["read_only", "scoped_paths", "workspace_all"] = Field(
-        ...,
-        description="显式写权限：只读可并发；scoped_paths/workspace_all 严守单写者串行不变式与拒收 -ffdx 原子归零",
-    )
-    allowed_write_relpaths: list[str] = Field(default_factory=list, description="仅限修改/新建的文件白名单（严禁借此删除文件）")
-    allowed_delete_relpaths: list[str] = Field(
-        default_factory=list,
-        description="物理分离的删除白名单（仅限 REDUNDANT 或演进裁剪的零冻结多余源码文件，严禁含 required_static_assets 或基建清单）",
-    )
-    frozen_entity_ids: list[str] = Field(default_factory=list, description="满足无泄漏全仓四维冻结闭包的物理冻结实体清单")
-    system_prompt: str
-    user_prompt: str
-    expected_schema_name: str
-    expected_json_schema: dict[str, Any]
-    retry_attempt: int = Field(0, ge=0)
-    previous_validation_errors: list[str] = Field(default_factory=list)
-
-    @model_validator(mode="after")
-    def validate_dispatch_permissions_and_paths(self) -> "SubAgentDispatchPacket":
-        _assert_safe_relpath(self.execution_workspace_relpath, "执行工作区")
-        if self.write_mode == "read_only" and (self.allowed_write_relpaths or self.allowed_delete_relpaths):
-            raise ValueError("read_only 任务包的 allowed_write_relpaths 与 allowed_delete_relpaths 必须为空")
-        if self.write_mode == "scoped_paths" and not (self.allowed_write_relpaths or self.allowed_delete_relpaths):
-            raise ValueError("scoped_paths 任务包的写/删白名单不可同时为空")
-        for label, files in (("写白名单", self.allowed_write_relpaths), ("删白名单", self.allowed_delete_relpaths)):
-            if len(files) != len(set(files)):
-                raise ValueError(f"SubAgentDispatchPacket.{label} 包含重复路径")
-            for fp in files:
-                _assert_safe_relpath(fp, label)
-        overlap = set(self.allowed_write_relpaths) & set(self.allowed_delete_relpaths)
-        if overlap:
-            raise ValueError(f"allowed_write_relpaths 与 allowed_delete_relpaths 严禁重叠: {sorted(overlap)}")
-        return self
-
-
-class SessionStatusSummary(BaseModel):
-    session_id: str
-    mode: ExecutionMode
-    state_seq: int = Field(0, ge=0)
-    current_state: SessionState
-    sub_phase: Optional[str] = None
-    paused_from_state: Optional[SessionState] = None
-    paused_from_sub_phase: Optional[str] = None
-    round_num: int = Field(..., ge=0)
-    pending_dispatch_ids: list[str] = Field(default_factory=list)
-    latest_visual_report_relpath: Optional[str] = None
-    requires_human_decision: bool = False
-    recent_session_ids: list[str] = Field(default_factory=list)
-    alignment_threshold: float = DEFAULT_ALIGNMENT_THRESHOLD
+    mode: ExecutionMode = "audit"
+    round_num: int = Field(0, ge=0)
+    hyperparams: SessionHyperparams = Field(default_factory=SessionHyperparams)
     frozen_module_ids: list[str] = Field(default_factory=list)
-    pure_baseline_worktree_relpath: Optional[str] = None
+    prd_v0_path: Optional[str] = None
+    prd_latest_path: Optional[str] = None
+    freeze_lock_path: Optional[str] = None
 
 
 class HookExecutionResult(BaseModel):
@@ -500,61 +406,6 @@ class HookExecutionResult(BaseModel):
         return self
 
 
-class ArtifactSubmissionResult(BaseModel):
-    session_id: str
-    dispatch_id: Optional[str] = None
-    dispatch_status: Optional[DispatchStatus] = None
-    accepted: bool
-    idempotent_replay: bool = False
-    current_state: SessionState
-    state_seq: int = Field(0, ge=0)
-    pending_in_batch_count: int = Field(0, ge=0)
-    cancelled_dispatch_ids: list[str] = Field(default_factory=list)
-    validation_errors: list[str] = Field(default_factory=list)
-    hook_results: list[HookExecutionResult] = Field(default_factory=list)
-    visual_report_relpath: Optional[str] = None
-    requires_human_decision: bool = False
-    human_decision_prompt: Optional[str] = None
-    next_dispatches: list[SubAgentDispatchPacket] = Field(default_factory=list)
-
-    @model_validator(mode="after")
-    def validate_idempotent_replay_invariants(self) -> "ArtifactSubmissionResult":
-        if self.idempotent_replay and (
-            not self.accepted or self.dispatch_id is None or self.dispatch_status != DispatchStatus.ACCEPTED
-        ):
-            raise ValueError("idempotent_replay=True 仅允许在已 ACCEPTED 的有效 dispatch_id 重放时置位")
-        return self
-
-
-class DiffDecisionItem(BaseModel):
-    diff_id: str
-    decision: Literal["accept", "reject", "modify"]
-    note: Optional[str] = None
-
-
-class HumanDecisionPayload(BaseModel):
-    action: Literal["continue_refining", "lock_v0", "resume", "abort"]
-    expected_state_seq: Optional[int] = Field(None, ge=0)
-    question_answers: dict[str, str] = Field(default_factory=dict)
-    diff_decisions: list[DiffDecisionItem] = Field(default_factory=list)
-    confirm_lock_after_distill: bool = False
-    override_instructions: Optional[str] = None
-
-    @model_validator(mode="after")
-    def validate_unique_diff_decisions(self) -> "HumanDecisionPayload":
-        seen: set[str] = set()
-        for item in self.diff_decisions:
-            if item.diff_id in seen:
-                raise ValueError(f"HumanDecisionPayload.diff_decisions 包含冲突重复的 diff_id: {item.diff_id}")
-            seen.add(item.diff_id)
-        return self
-
-
-# ==========================================
-# 3. Refinement, Chunked Reverse Engineering & Primary Build Contracts
-# ==========================================
-
-
 class ClarifyingQuestion(BaseModel):
     question_id: str
     target_entity_id: Optional[str] = None
@@ -565,160 +416,8 @@ class ClarifyingQuestion(BaseModel):
     recommended_option: Optional[str] = Field(None, description="本轮反问唯一推荐建议")
 
 
-V0_REQUIRED_READINESS_SCORE: int = 100
-
-
-class ReviewOutput(BaseModel):
-    decomposed_prd: PRDSpec
-    blind_spots: list[ClarifyingQuestion]
-    readiness_score: int = Field(..., ge=0, le=100)
-
-    @model_validator(mode="after")
-    def enforce_draft_negative_boundaries(self) -> "ReviewOutput":
-        if len(self.decomposed_prd.boundaries.negative_boundaries) < 1:
-            raise ValueError("Agent 1A 输出的 decomposed_prd 必须包含至少 1 条 negative_boundaries")
-        qids = [q.question_id for q in self.blind_spots]
-        if len(qids) != len(set(qids)):
-            raise ValueError("ReviewOutput.blind_spots 包含重复的 question_id")
-        if self.readiness_score == V0_REQUIRED_READINESS_SCORE and self.blind_spots:
-            raise ValueError("ReviewOutput 存在未解 blind_spots 时 readiness_score 必须 < 100")
-        if self.readiness_score < V0_REQUIRED_READINESS_SCORE and not self.blind_spots:
-            raise ValueError("ReviewOutput.readiness_score < 100 时必须至少提出 1 个 blind_spots 追问以推进 100% 对齐")
-        return self
-
-
-class PRDPatchProposal(BaseModel):
-    base_prd_sha256: str
-    target_version_tag: str
-    target_source_mode: ExecutionMode
-    updated_target_languages: Optional[list[str]] = Field(None, min_length=1)
-    updated_business_goal: Optional[str] = None
-    updated_boundaries: Optional[BoundarySpec] = None
-    upsert_modules: list[ModuleSpec] = Field(default_factory=list)
-    delete_module_ids: list[str] = Field(default_factory=list)
-    updated_required_static_assets: Optional[list[str]] = None
-    upsert_cross_module_flows: list[CrossModuleFlowSpec] = Field(default_factory=list)
-    delete_flow_ids: list[str] = Field(default_factory=list)
-    updated_e2e_acceptance_scenarios: Optional[list[str]] = None
-
-    @model_validator(mode="after")
-    def validate_patch_disjoint_keys_and_boundaries(self) -> "PRDPatchProposal":
-        if not self.target_version_tag.strip() or self.target_version_tag.strip().lower() == "baseline":
-            raise ValueError(f"PRDPatchProposal.target_version_tag 不得为空或 baseline: {self.target_version_tag!r}")
-        if self.updated_target_languages is not None:
-            if len(self.updated_target_languages) != len(set(self.updated_target_languages)):
-                raise ValueError(f"PRDPatchProposal.updated_target_languages 包含重复项: {self.updated_target_languages}")
-            for lang in self.updated_target_languages:
-                _assert_canonical_language(lang, "PRDPatchProposal.updated_target_languages")
-        if self.updated_required_static_assets is not None:
-            if len(self.updated_required_static_assets) != len(set(self.updated_required_static_assets)):
-                raise ValueError("PRDPatchProposal.updated_required_static_assets 包含重复路径")
-            for asset_fp in self.updated_required_static_assets:
-                _assert_safe_relpath(asset_fp, "静态资产")
-        if self.updated_business_goal is not None and not self.updated_business_goal.strip():
-            raise ValueError("PRDPatchProposal.updated_business_goal 严禁为空白")
-        if self.updated_boundaries is not None and len(self.updated_boundaries.negative_boundaries) < 1:
-            raise ValueError("PRDPatchProposal.updated_boundaries 必须包含至少 1 条 negative_boundaries")
-        if self.updated_e2e_acceptance_scenarios is not None:
-            if len(self.updated_e2e_acceptance_scenarios) < 1:
-                raise ValueError("PRDPatchProposal.updated_e2e_acceptance_scenarios 至少包含 1 条非空验收场景")
-            _assert_non_blank_items(self.updated_e2e_acceptance_scenarios, "PRDPatchProposal.updated_e2e_acceptance_scenarios")
-        upsert_mids = [m.entity_id for m in self.upsert_modules]
-        if len(upsert_mids) != len(set(upsert_mids)):
-            raise ValueError("PRDPatchProposal.upsert_modules 包含重复的 module entity_id")
-        if len(self.delete_module_ids) != len(set(self.delete_module_ids)):
-            raise ValueError("PRDPatchProposal.delete_module_ids 包含重复的 module entity_id")
-        for del_mid in self.delete_module_ids:
-            _assert_safe_relpath(del_mid, "待删模块")
-        overlap_m = set(upsert_mids) & set(self.delete_module_ids)
-        if overlap_m:
-            raise ValueError(f"PRDPatchProposal 同一模块不得同时出现在 upsert 与 delete 中: {sorted(overlap_m)}")
-        upsert_fids = [f.flow_id for f in self.upsert_cross_module_flows]
-        if len(upsert_fids) != len(set(upsert_fids)):
-            raise ValueError("PRDPatchProposal.upsert_cross_module_flows 包含重复的 flow_id")
-        if len(self.delete_flow_ids) != len(set(self.delete_flow_ids)):
-            raise ValueError("PRDPatchProposal.delete_flow_ids 包含重复的 flow_id")
-        overlap_f = set(upsert_fids) & set(self.delete_flow_ids)
-        if overlap_f:
-            raise ValueError(f"PRDPatchProposal 同一流不得同时出现在 upsert 与 delete 中: {sorted(overlap_f)}")
-        return self
-
-
-class ReviewPatchOutput(BaseModel):
-    prd_patch: PRDPatchProposal
-    blind_spots: list[ClarifyingQuestion]
-    readiness_score: int = Field(..., ge=0, le=100)
-
-    @model_validator(mode="after")
-    def validate_unique_question_ids(self) -> "ReviewPatchOutput":
-        qids = [q.question_id for q in self.blind_spots]
-        if len(qids) != len(set(qids)):
-            raise ValueError("ReviewPatchOutput.blind_spots 包含重复的 question_id")
-        if self.readiness_score == V0_REQUIRED_READINESS_SCORE and self.blind_spots:
-            raise ValueError("ReviewPatchOutput 存在未解 blind_spots 时 readiness_score 必须 < 100")
-        if self.readiness_score < V0_REQUIRED_READINESS_SCORE and not self.blind_spots:
-            raise ValueError("ReviewPatchOutput.readiness_score < 100 时必须至少提出 1 个 blind_spots 追问以推进 100% 对齐")
-        return self
-
-
-class ModuleReverseOutput(BaseModel):
-    chunk_id: str
-    modules: list[ModuleSpec] = Field(..., min_length=1)
-
-    @model_validator(mode="after")
-    def validate_unique_module_ids(self) -> "ModuleReverseOutput":
-        mids = [m.entity_id for m in self.modules]
-        if len(mids) != len(set(mids)):
-            raise ValueError("ModuleReverseOutput.modules 包含重复的 module entity_id")
-        return self
-
-
-class PRDSynthesisOutput(BaseModel):
-    project_name: str
-    business_goal: str
-    boundaries: BoundarySpec
-    required_static_assets: list[str] = Field(default_factory=list)
-    cross_module_flows: list[CrossModuleFlowSpec] = Field(default_factory=list)
-    e2e_acceptance_scenarios: list[str] = Field(..., min_length=1)
-
-    @model_validator(mode="after")
-    def validate_synthesis_integrity(self) -> "PRDSynthesisOutput":
-        if not self.project_name.strip():
-            raise ValueError("PRDSynthesisOutput.project_name 严禁为空白")
-        if not self.business_goal.strip():
-            raise ValueError("PRDSynthesisOutput.business_goal 严禁为空白")
-        _assert_non_blank_items(self.e2e_acceptance_scenarios, "PRDSynthesisOutput.e2e_acceptance_scenarios")
-        if len(self.required_static_assets) != len(set(self.required_static_assets)):
-            raise ValueError("PRDSynthesisOutput.required_static_assets 包含重复路径")
-        for asset in self.required_static_assets:
-            _assert_safe_relpath(asset, "运行期静态资产")
-        seen_flows: set[str] = set()
-        for flow in self.cross_module_flows:
-            if flow.flow_id in seen_flows:
-                raise ValueError(f"PRDSynthesisOutput.cross_module_flows 存在重复 flow_id: {flow.flow_id}")
-            seen_flows.add(flow.flow_id)
-        return self
-
-
-class BuildManifest(BaseModel):
-    workspace_relpath: str
-    created_files: list[str] = Field(..., min_length=1)
-    dependency_install_commands: list[str] = Field(default_factory=list)
-    build_or_entry_commands: list[str] = Field(default_factory=list)
-    notes: list[str] = Field(default_factory=list)
-
-    @model_validator(mode="after")
-    def validate_created_files(self) -> "BuildManifest":
-        _assert_safe_relpath(self.workspace_relpath, "工作区")
-        if len(self.created_files) != len(set(self.created_files)):
-            raise ValueError("BuildManifest.created_files 包含重复路径")
-        for fp in self.created_files:
-            _assert_safe_relpath(fp, "新建文件")
-        return self
-
-
 # ==========================================
-# 4. AST Fingerprints, Unforgeable Sandbox Receipts & Tiered Tests
+# 3. AST Fingerprints, Sandbox Receipts & Tiered Tests
 # ==========================================
 
 
@@ -737,15 +436,9 @@ class EntityFingerprint(BaseModel):
     start_line: int = Field(..., ge=1)
     end_line: int = Field(..., ge=1)
     module_preamble_hash: str
-    owner_type_id: Optional[str] = Field(
-        None,
-        description="成员方法所属 TypeContainer 的规范 entity_id（跨文件方法由 Pass 2 解析并回填 owner_type_fields_hash）",
-    )
+    owner_type_id: Optional[str] = None
     owner_type_fields_hash: str = ""
-    referenced_owner_fields: list[str] = Field(
-        default_factory=list,
-        description="成员方法体内经 Tree-sitter 提取的 self/this/接收者属性访问字段名集合，供 Hook 3 单字段保护",
-    )
+    referenced_owner_fields: list[str] = Field(default_factory=list)
     self_hash: str = Field(..., min_length=1)
     closure_hash: str = Field(..., min_length=1)
     direct_downstream_ids: list[str] = Field(default_factory=list)
@@ -843,10 +536,7 @@ class MockInspectionResult(BaseModel):
 class TierTestReport(BaseModel):
     tier: TestTier
     target_entity_id: str
-    language: str = Field(
-        ...,
-        description="单语言目标填规范小写 language_id；跨多语言的 T3_CROSS_MODULE / T5_PROJECT_E2E 填 multi 或逗号排序语言集",
-    )
+    language: str
     closure_hash: str
     contract_hash: str
     cache_hit: bool = False
@@ -889,7 +579,7 @@ class TierTestReport(BaseModel):
 
 
 # ==========================================
-# 5. Semantic Judging, Dual-Diff & Patch Contracts
+# 4. Semantic Judging, Dual-Diff & Patch Work Order
 # ==========================================
 
 
@@ -1005,7 +695,7 @@ class DualDiffReport(BaseModel):
             if self.fast_fail_triggered or self.failed_entity_ids:
                 raise ValueError("DualDiffReport 逻辑矛盾：存在快败或失败实体时严禁标记 is_converged=True")
             if self.alignment_threshold >= 100.0 and self.vertical_diff_vs_anchor:
-                raise ValueError("DualDiffReport 逻辑矛盾：存在快败、失败实体或纵向未解差异时严禁标记 is_converged=True")
+                raise ValueError("DualDiffReport 逻辑矛盾：存在纵向未解差异时严禁标记 is_converged=True")
             if self.alignment_threshold < 100.0 and self.alignment_score < self.alignment_threshold:
                 raise ValueError(
                     f"DualDiffReport 逻辑矛盾：alignment_score ({self.alignment_score}) < alignment_threshold ({self.alignment_threshold}) 时严禁标记 is_converged=True"
@@ -1043,38 +733,8 @@ class PatchWorkOrder(BaseModel):
         return self
 
 
-class PatchCommitReport(BaseModel):
-    round_num: int = Field(..., ge=1)
-    workspace_relpath: str
-    modified_files: list[str] = Field(default_factory=list)
-    created_files: list[str] = Field(default_factory=list)
-    deleted_files: list[str] = Field(default_factory=list)
-    addressed_diff_ids: list[str] = Field(default_factory=list)
-    addressed_failed_entity_ids: list[str] = Field(default_factory=list)
-    confirmed_no_frozen_entity_touched: bool
-
-    @model_validator(mode="after")
-    def enforce_non_empty_and_disjoint_patch(self) -> "PatchCommitReport":
-        _assert_safe_relpath(self.workspace_relpath, "工作区")
-        if not (self.modified_files or self.created_files or self.deleted_files):
-            raise ValueError("PatchCommitReport 严禁空卷提交")
-        for label, files in (
-            ("修改文件", self.modified_files),
-            ("新建文件", self.created_files),
-            ("删除文件", self.deleted_files),
-        ):
-            if len(files) != len(set(files)):
-                raise ValueError(f"PatchCommitReport.{label} 包含重复路径")
-            for fp in files:
-                _assert_safe_relpath(fp, label)
-        mod_set, add_set, del_set = set(self.modified_files), set(self.created_files), set(self.deleted_files)
-        if (mod_set & add_set) or (mod_set & del_set) or (add_set & del_set):
-            raise ValueError("PatchCommitReport 同一文件不得同时出现在 modified/created/deleted 多个列表中")
-        return self
-
-
 # ==========================================
-# 6. Final Assembly, Privacy Audit, Publish, Bootstrap & Autopilot
+# 5. Mindmap Visualization, Privacy Audit & Publish Record
 # ==========================================
 
 
@@ -1110,61 +770,6 @@ class MindmapNodeMeta(BaseModel):
         return self
 
 
-class AnnotationBatchOutput(BaseModel):
-    chunk_id: str
-    workspace_relpath: str
-    annotated_file_relpaths: list[str] = Field(..., min_length=1)
-    mindmap_nodes: list[MindmapNodeMeta] = Field(..., min_length=1)
-
-    @model_validator(mode="after")
-    def validate_paths(self) -> "AnnotationBatchOutput":
-        _assert_safe_relpath(self.workspace_relpath, "工作区")
-        if len(self.annotated_file_relpaths) != len(set(self.annotated_file_relpaths)):
-            raise ValueError("AnnotationBatchOutput.annotated_file_relpaths 包含重复路径")
-        for fp in self.annotated_file_relpaths:
-            _assert_safe_relpath(fp, "注释源码")
-        return self
-
-
-class DocsSynthesisOutput(BaseModel):
-    workspace_relpath: str
-    readme_relpath: Literal["README.md"] = "README.md"
-    api_docs_relpath: Literal["API_DOCS.md"] = "API_DOCS.md"
-    extra_doc_relpaths: list[str] = Field(default_factory=list)
-    project_node_summary: str
-
-    @model_validator(mode="after")
-    def validate_workspace(self) -> "DocsSynthesisOutput":
-        _assert_safe_relpath(self.workspace_relpath, "工作区")
-        if len(self.extra_doc_relpaths) != len(set(self.extra_doc_relpaths)):
-            raise ValueError("DocsSynthesisOutput.extra_doc_relpaths 包含重复路径")
-        for fp in self.extra_doc_relpaths:
-            _assert_safe_relpath(fp, "附加文档")
-        return self
-
-
-class FinalAssemblyOutput(BaseModel):
-    workspace_relpath: str
-    annotated_file_relpaths: list[str] = Field(..., min_length=1)
-    readme_relpath: Literal["README.md"] = "README.md"
-    api_docs_relpath: Literal["API_DOCS.md"] = "API_DOCS.md"
-    extra_doc_relpaths: list[str] = Field(default_factory=list)
-    mindmap_nodes: list[MindmapNodeMeta] = Field(..., min_length=1)
-
-    @model_validator(mode="after")
-    def validate_paths(self) -> "FinalAssemblyOutput":
-        _assert_safe_relpath(self.workspace_relpath, "工作区")
-        if len(self.annotated_file_relpaths) != len(set(self.annotated_file_relpaths)):
-            raise ValueError("FinalAssemblyOutput.annotated_file_relpaths 包含重复路径")
-        for fp in self.annotated_file_relpaths:
-            _assert_safe_relpath(fp, "注释源码")
-        if len(self.extra_doc_relpaths) != len(set(self.extra_doc_relpaths)):
-            raise ValueError("FinalAssemblyOutput.extra_doc_relpaths 包含重复路径")
-        for fp in self.extra_doc_relpaths:
-            _assert_safe_relpath(fp, "附加文档")
-        return self
-
-
 class PrivacyViolation(BaseModel):
     category: Literal[
         "secret_credential",
@@ -1175,6 +780,7 @@ class PrivacyViolation(BaseModel):
         "unsafe_symlink",
         "disallowed_binary",
     ]
+    severity: Literal["error", "warning"] = "error"
     file_relpath: str
     line_number: Optional[int] = Field(None, ge=1)
     redacted_snippet: str
@@ -1189,12 +795,20 @@ class PrivacyViolation(BaseModel):
 class PrivacyScanReport(BaseModel):
     passed: bool
     scanned_files_count: int = Field(..., ge=0)
+    errors_count: int = Field(0, ge=0)
+    warnings_count: int = Field(0, ge=0)
     violations: list[PrivacyViolation] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def validate_passed_consistency(self) -> "PrivacyScanReport":
-        if self.passed and self.violations:
-            raise ValueError("PrivacyScanReport 逻辑矛盾：存在 violations 时严禁标记 passed=True")
+        actual_errors = sum(1 for v in self.violations if v.severity == "error")
+        actual_warnings = sum(1 for v in self.violations if v.severity == "warning")
+        if self.errors_count == 0 and actual_errors > 0:
+            self.errors_count = actual_errors
+        if self.warnings_count == 0 and actual_warnings > 0:
+            self.warnings_count = actual_warnings
+        if self.passed and actual_errors > 0:
+            raise ValueError("PrivacyScanReport 逻辑矛盾：存在 error 级 violations 时严禁标记 passed=True")
         return self
 
 
@@ -1202,10 +816,7 @@ class MilestonePublishRecord(BaseModel):
     milestone_id: str
     tag_name: str
     commit_sha: str
-    remote_repo_url: str = Field(
-        ...,
-        description="已剥离标准 URL userinfo/Token 及 SCP 凭据后的安全公开 URL（严禁本地文件 URI 或裸本地/相对路径）",
-    )
+    remote_repo_url: str
     tests_passed_count: int = Field(..., ge=0)
     privacy_scan_passed: bool
     pii_and_local_path_scrubbed: bool
@@ -1242,67 +853,4 @@ class MilestonePublishRecord(BaseModel):
             host_only = host_part.split("@", 1)[1] if "@" in host_part else host_part
             if not host_only or not repo_path.strip():
                 raise ValueError("MilestonePublishRecord.remote_repo_url SCP 风格地址缺少合法主机名或仓库路径")
-        return self
-
-
-class BootstrapAuditReport(BaseModel):
-    host_skill_version: str
-    target_repo_baseline_sha: str
-    total_convergence_rounds: int = Field(..., ge=0)
-    post_round_1_cache_hits: int = Field(0, ge=0)
-    post_round_1_total_checks: int = Field(0, ge=0)
-    cache_hit_ratio_after_round_1: float = Field(0.0, ge=0.0, le=1.0)
-    hooks_triggered_counts: dict[str, int]
-    defects_discovered_and_fixed: list[str]
-    final_ast_integrity_verified: bool
-    privacy_audit_passed: bool
-    mindmap_artifact_relpath: str
-    theory_feasibility_verdict: Literal["VALIDATED", "PARTIALLY_VALIDATED", "FAILED"]
-
-    @model_validator(mode="after")
-    def validate_audit_consistency(self) -> "BootstrapAuditReport":
-        _assert_safe_relpath(self.mindmap_artifact_relpath, "脑图产物")
-        if self.post_round_1_cache_hits > self.post_round_1_total_checks:
-            raise ValueError("post_round_1_cache_hits 不得大于 post_round_1_total_checks")
-        expected = (
-            0.0
-            if self.post_round_1_total_checks == 0
-            else (self.post_round_1_cache_hits / self.post_round_1_total_checks)
-        )
-        if abs(self.cache_hit_ratio_after_round_1 - expected) > 1e-4:
-            raise ValueError(
-                f"cache_hit_ratio_after_round_1 ({self.cache_hit_ratio_after_round_1}) 与计数比值 ({expected:.6f}) 不一致"
-            )
-        if self.theory_feasibility_verdict == "VALIDATED" and not (
-            self.final_ast_integrity_verified and self.privacy_audit_passed
-        ):
-            raise ValueError("仅当 final_ast_integrity_verified 与 privacy_audit_passed 均为 True 时方可裁决 VALIDATED")
-        return self
-
-
-class AutopilotSummary(BaseModel):
-    """Summary contract returned by `v0x run` autonomous convergence."""
-
-    session_id: str
-    mode: ExecutionMode
-    driver_name: str
-    final_state: SessionState
-    total_steps: int = Field(..., ge=0)
-    total_rounds: int = Field(..., ge=0)
-    converged: bool
-    visual_report_relpath: Optional[str] = None
-    mindmap_relpath: Optional[str] = None
-    notes: list[str] = Field(default_factory=list)
-    alignment_threshold: float = DEFAULT_ALIGNMENT_THRESHOLD
-    alignment_score: Optional[float] = None
-    archived_tests_relpath: Optional[str] = None
-
-    @model_validator(mode="after")
-    def validate_optional_relpaths(self) -> "AutopilotSummary":
-        if self.visual_report_relpath is not None:
-            _assert_safe_relpath(self.visual_report_relpath, "自治视觉报告路径")
-        if self.mindmap_relpath is not None:
-            _assert_safe_relpath(self.mindmap_relpath, "自治脑图路径")
-        if self.archived_tests_relpath is not None:
-            _assert_safe_relpath(self.archived_tests_relpath, "归档测试目录路径")
         return self

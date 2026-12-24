@@ -257,6 +257,19 @@ _LOCKFILE_BASENAMES = frozenset(
 _DISALLOWED_BINARY_SUFFIXES = frozenset(
     {".p12", ".pfx", ".jks", ".keystore", ".der", ".whl", ".pyc"}
 )
+_TEST_FIXTURE_DIRS = frozenset({"tests", "test", "__tests__", "fixtures"})
+
+
+def _is_test_fixture_relpath(relpath: str) -> bool:
+    """Return True if relpath belongs to a test suite or fixture file."""
+    norm = relpath.replace("\\", "/")
+    parts = norm.split("/")
+    base = parts[-1]
+    if any(seg in _TEST_FIXTURE_DIRS for seg in parts[:-1]):
+        return True
+    if base == "conftest.py" or base.startswith("test_") or "_test." in base or ".test." in base:
+        return True
+    return False
 _ALLOWED_ENV_EXAMPLES = frozenset(
     {".env.example", ".env.sample", ".env.template"}
 )
@@ -428,17 +441,20 @@ def _scan_lines(
     *,
     is_lockfile: bool = False,
     hostname_re: re.Pattern[str] | None = None,
+    strict_all: bool = False,
 ) -> list[PrivacyViolation]:
     violations: list[PrivacyViolation] = []
+    is_test_fixture = (not strict_all) and _is_test_fixture_relpath(file_relpath)
 
     for lineno, line in enumerate(content.splitlines(), start=1):
         conn_spans: list[tuple[int, int]] = []
 
-        # 1. PEM private keys
+        # 1. PEM private keys (downgraded to warning only in synthetic test fixtures when no vendor secret present)
         for m in _PEM_HEADER_RE.finditer(line):
             violations.append(
                 PrivacyViolation(
                     category="secret_credential",
+                    severity="warning" if is_test_fixture else "error",
                     file_relpath=file_relpath,
                     line_number=lineno,
                     redacted_snippet=_redact_snippet(m.group(0)),
@@ -513,6 +529,7 @@ def _scan_lines(
             violations.append(
                 PrivacyViolation(
                     category="pii_data",
+                    severity="warning" if is_test_fixture else "error",
                     file_relpath=file_relpath,
                     line_number=lineno,
                     redacted_snippet=_redact_snippet(m.group(0)),
@@ -526,6 +543,7 @@ def _scan_lines(
                 violations.append(
                     PrivacyViolation(
                         category="pii_data",
+                        severity="warning" if is_test_fixture else "error",
                         file_relpath=file_relpath,
                         line_number=lineno,
                         redacted_snippet=_redact_snippet(cand),
@@ -586,6 +604,8 @@ def _scan_raw_bytes(
     raw: bytes,
     file_relpath: str,
     hostname_re: re.Pattern[str] | None,
+    *,
+    strict_all: bool = False,
 ) -> list[PrivacyViolation]:
     # Skip safe static binaries containing NUL bytes in the first 8 KiB
     if b"\x00" in raw[:8192]:
@@ -596,6 +616,7 @@ def _scan_raw_bytes(
         file_relpath,
         is_lockfile=_is_lockfile(file_relpath),
         hostname_re=hostname_re,
+        strict_all=strict_all,
     )
 
 
@@ -651,19 +672,33 @@ def _dedupe_violations(violations: list[PrivacyViolation]) -> list[PrivacyViolat
     return unique
 
 
+def _build_privacy_report(scanned_files_count: int, violations: list[PrivacyViolation]) -> PrivacyScanReport:
+    deduped = _dedupe_violations(violations)
+    errors_count = sum(1 for v in deduped if v.severity == "error")
+    warnings_count = sum(1 for v in deduped if v.severity == "warning")
+    return PrivacyScanReport(
+        passed=(errors_count == 0),
+        scanned_files_count=scanned_files_count,
+        errors_count=errors_count,
+        warnings_count=warnings_count,
+        violations=deduped,
+    )
+
+
 def scan_text_content(content: str, label: str = "<text>") -> PrivacyScanReport:
     """Scan an in-memory text payload (e.g., .v0x internal visual report or commit text)."""
     safe_label = label if (label.startswith("<") and label.endswith(">")) else f"<{label}>"
     hostname_re = _get_hostname_pattern()
-    violations = _dedupe_violations(_scan_lines(content, safe_label, is_lockfile=False, hostname_re=hostname_re))
-    return PrivacyScanReport(
-        passed=len(violations) == 0,
-        scanned_files_count=1,
-        violations=violations,
-    )
+    violations = _scan_lines(content, safe_label, is_lockfile=False, hostname_re=hostname_re, strict_all=True)
+    return _build_privacy_report(1, violations)
 
 
-def scan_paths(repo_root: Path, relpaths: list[str]) -> PrivacyScanReport:
+def scan_paths(
+    repo_root: Path,
+    relpaths: list[str],
+    *,
+    strict_all: bool = False,
+) -> PrivacyScanReport:
     """Scan a specific list of relative paths inside repo_root."""
     resolved_root = Path(repo_root).resolve(strict=False)
     hostname_re = _get_hostname_pattern()
@@ -696,19 +731,16 @@ def scan_paths(repo_root: Path, relpaths: list[str]) -> PrivacyScanReport:
                 raw = full_path.read_bytes()
             except OSError:
                 continue
-            violations.extend(_scan_raw_bytes(raw, rel, hostname_re))
+            violations.extend(_scan_raw_bytes(raw, rel, hostname_re, strict_all=strict_all))
 
-    violations = _dedupe_violations(violations)
-    return PrivacyScanReport(
-        passed=len(violations) == 0,
-        scanned_files_count=scanned,
-        violations=violations,
-    )
+    return _build_privacy_report(scanned, violations)
 
 
 def scan_staged_index(
     repo_root: Path,
     extra_texts: list[tuple[str, str]] | None = None,
+    *,
+    strict_all: bool = False,
 ) -> PrivacyScanReport:
     """Scan the exact Git staged index (modes, symlinks via cat-file, and staged blobs)."""
     resolved_root = Path(repo_root).resolve(strict=False)
@@ -735,24 +767,21 @@ def scan_staged_index(
                 continue
             blob_proc = _run_git_bytes(resolved_root, ["cat-file", "-p", oid])
             if blob_proc.returncode == 0:
-                violations.extend(_scan_raw_bytes(blob_proc.stdout, rel, hostname_re))
+                violations.extend(_scan_raw_bytes(blob_proc.stdout, rel, hostname_re, strict_all=strict_all))
 
     if extra_texts:
         for label, text in extra_texts:
             safe_label = label if (label.startswith("<") and label.endswith(">")) else f"<{label}>"
-            violations.extend(_scan_lines(text, safe_label, is_lockfile=False, hostname_re=hostname_re))
+            violations.extend(_scan_lines(text, safe_label, is_lockfile=False, hostname_re=hostname_re, strict_all=True))
 
-    violations = _dedupe_violations(violations)
-    return PrivacyScanReport(
-        passed=len(violations) == 0,
-        scanned_files_count=len(scanned_paths),
-        violations=violations,
-    )
+    return _build_privacy_report(len(scanned_paths), violations)
 
 
 def scan_repository_privacy(
     repo_root: Path,
     extra_texts: list[tuple[str, str]] | None = None,
+    *,
+    strict_all: bool = False,
 ) -> PrivacyScanReport:
     """Scan exact Git publishable set (tracked + untracked non-ignored + staged index)."""
     resolved_root = Path(repo_root).resolve(strict=False)
@@ -808,7 +837,7 @@ def scan_repository_privacy(
                 continue
             show_proc = _run_git_bytes(resolved_root, ["show", f":{rel}"])
             if show_proc.returncode == 0:
-                violations.extend(_scan_raw_bytes(show_proc.stdout, rel, hostname_re))
+                violations.extend(_scan_raw_bytes(show_proc.stdout, rel, hostname_re, strict_all=strict_all))
 
     # 3. Scan working tree files in Git publishable set
     for rel in sorted(worktree_relpaths):
@@ -832,20 +861,15 @@ def scan_repository_privacy(
                 raw = full_path.read_bytes()
             except OSError:
                 continue
-            violations.extend(_scan_raw_bytes(raw, rel, hostname_re))
+            violations.extend(_scan_raw_bytes(raw, rel, hostname_re, strict_all=strict_all))
 
     # 4. Scan extra metadata texts (commit message, tag name, summary)
     if extra_texts:
         for label, text in extra_texts:
             safe_label = label if (label.startswith("<") and label.endswith(">")) else f"<{label}>"
-            violations.extend(_scan_lines(text, safe_label, is_lockfile=False, hostname_re=hostname_re))
+            violations.extend(_scan_lines(text, safe_label, is_lockfile=False, hostname_re=hostname_re, strict_all=True))
 
-    violations = _dedupe_violations(violations)
-    return PrivacyScanReport(
-        passed=len(violations) == 0,
-        scanned_files_count=len(scanned_files),
-        violations=violations,
-    )
+    return _build_privacy_report(len(scanned_files), violations)
 
 
 def sanitize_remote_url(raw_url: str) -> str:

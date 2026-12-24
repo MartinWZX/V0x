@@ -15,7 +15,7 @@ from v0x.core.schemas import (
     PRDSpec,
     TestTier,
 )
-from v0x.infra.ast_indexer import ASTIndex, index_repository_ast
+from v0x.infra.ast_indexer import ASTIndex, collect_1hop_neighbor_contracts, index_repository_ast
 from v0x.infra.code_stripper import strip_workspace_to_pure
 from v0x.infra.privacy_scanner import scan_paths, scan_repository_privacy
 from v0x.infra.worktree_manager import (
@@ -48,30 +48,7 @@ def _collect_neighbor_interface_contracts(
     ast_index: ASTIndex,
 ) -> str:
     """Collect public interface signatures of direct upstream & downstream modules (Window 5B)."""
-    targets = set(target_module_ids)
-    neighbors: set[str] = set()
-    for mid in targets:
-        neighbors.update(ast_index.module_dependencies.get(mid, set()))
-    for mod, deps in ast_index.module_dependencies.items():
-        if deps & targets:
-            neighbors.add(mod)
-    neighbors -= targets
-    neighbors -= ast_index.empty_package_markers
-    if not neighbors:
-        return ""
-    lines: list[str] = []
-    for n_mod in sorted(neighbors):
-        mod_sigs = [
-            f"  {ast_index.signatures[eid]}"
-            for eid, ent in sorted(ast_index.entities.items())
-            if ent.file_path == n_mod
-            and ent.entity_type in ("function", "type_container")
-            and ent.visibility == "public"
-            and eid in ast_index.signatures
-        ]
-        if mod_sigs:
-            lines.append(f"# Interface contract: {n_mod}\n" + "\n".join(mod_sigs))
-    return "\n\n".join(lines)
+    return str(collect_1hop_neighbor_contracts(target_module_ids, ast_index)["rendered_text"])
 
 
 @dataclass

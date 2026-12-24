@@ -13,7 +13,7 @@ import subprocess
 import sys
 import tempfile
 import uuid
-from typing import Mapping, Sequence
+from typing import Literal, Mapping, Sequence
 
 from v0x.adapters.base import decode_and_normalize_source
 from v0x.adapters.registry import AdapterRegistry
@@ -480,34 +480,47 @@ def _build_isolated_env(
     sandbox_root: Path,
     *,
     venv_python: Path | None,
+    profile: Literal["isolated", "live-e2e"] = "isolated",
 ) -> dict[str, str]:
-    isolated_home = sandbox_root / "isolated_home"
     isolated_tmp = sandbox_root / "isolated_tmp"
-    isolated_home.mkdir(parents=True, exist_ok=True)
     isolated_tmp.mkdir(parents=True, exist_ok=True)
 
     env: dict[str, str] = {}
-    for k, v in os.environ.items():
-        if k in ("VIRTUAL_ENV", "UV_PROJECT_ENVIRONMENT", "SSH_AUTH_SOCK", "GIT_CONFIG_GLOBAL"):
-            continue
-        if _SECRET_ENV_RE.search(k):
-            continue
-        env[k] = v
-
-    env["HOME"] = str(isolated_home)
-    env["USERPROFILE"] = str(isolated_home)
-    env["TMPDIR"] = str(isolated_tmp)
-    env["TEMP"] = str(isolated_tmp)
-    env["TMP"] = str(isolated_tmp)
-    env["GIT_CEILING_DIRECTORIES"] = str(sandbox_root.parent)
-    env["GIT_CONFIG_GLOBAL"] = str(isolated_home / ".gitconfig_empty")
-    env["UV_OFFLINE"] = "1"
-    env["PIP_NO_INDEX"] = "1"
-    env["npm_config_offline"] = "true"
-    env["GOPROXY"] = "off"
-    env["CARGO_NET_OFFLINE"] = "true"
-    env["PYTHONDONTWRITEBYTECODE"] = "1"
-    env["UV_LINK_MODE"] = "copy"
+    if profile == "live-e2e":
+        # Live E2E profile preserves host proxy, PATH, HOME/XDG (for real external CLIs like agy),
+        # while still dropping VIRTUAL_ENV so the sandbox venv wins deterministically.
+        for k, v in os.environ.items():
+            if k in ("VIRTUAL_ENV", "UV_PROJECT_ENVIRONMENT"):
+                continue
+            env[k] = v
+        env["TMPDIR"] = str(isolated_tmp)
+        env["TEMP"] = str(isolated_tmp)
+        env["TMP"] = str(isolated_tmp)
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
+        env["UV_LINK_MODE"] = "copy"
+    else:
+        isolated_home = sandbox_root / "isolated_home"
+        isolated_home.mkdir(parents=True, exist_ok=True)
+        for k, v in os.environ.items():
+            if k in ("VIRTUAL_ENV", "UV_PROJECT_ENVIRONMENT", "SSH_AUTH_SOCK", "GIT_CONFIG_GLOBAL"):
+                continue
+            if _SECRET_ENV_RE.search(k):
+                continue
+            env[k] = v
+        env["HOME"] = str(isolated_home)
+        env["USERPROFILE"] = str(isolated_home)
+        env["TMPDIR"] = str(isolated_tmp)
+        env["TEMP"] = str(isolated_tmp)
+        env["TMP"] = str(isolated_tmp)
+        env["GIT_CEILING_DIRECTORIES"] = str(sandbox_root.parent)
+        env["GIT_CONFIG_GLOBAL"] = str(isolated_home / ".gitconfig_empty")
+        env["UV_OFFLINE"] = "1"
+        env["PIP_NO_INDEX"] = "1"
+        env["npm_config_offline"] = "true"
+        env["GOPROXY"] = "off"
+        env["CARGO_NET_OFFLINE"] = "true"
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
+        env["UV_LINK_MODE"] = "copy"
 
     # Prepend overlay_dir (and overlay_dir/src if present) to PYTHONPATH so fresh code ALWAYS wins!
     pp_entries = [str(overlay_dir)]
@@ -536,25 +549,59 @@ def cleanup_session_sandbox(project_root: Path, session_id: str) -> None:
         shutil.rmtree(sandbox_root, ignore_errors=True)
 
 
+def _copy_extra_overlay(extra_dir: Path, overlay_dir: Path) -> None:
+    """Copy non-conflicting files (e.g., archived legacy tests) into sandbox overlay without overwriting pure code."""
+    resolved_extra = Path(extra_dir).resolve(strict=False)
+    if not resolved_extra.is_dir():
+        return
+    for dirpath, dirnames, filenames in os.walk(resolved_extra, followlinks=False):
+        dirnames[:] = sorted(d for d in dirnames if d not in PRUNED_DIR_NAMES and d != ".git")
+        cur = Path(dirpath)
+        for fname in sorted(filenames):
+            if fname == ".git":
+                continue
+            fp = cur / fname
+            if fp.is_symlink() or not fp.is_file():
+                continue
+            rel = fp.relative_to(resolved_extra).as_posix()
+            dst = overlay_dir / rel
+            if dst.exists():
+                continue
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(fp, dst)
+
+
 def run_sandbox_command(
     project_root: Path,
     pure_worktree_relpath: str,
     *,
-    session_id: str,
-    dispatch_id: str,
+    session_id: str = "adhoc",
+    dispatch_id: str = "adhoc",
     command: str,
     ephemeral_test_files: Mapping[str, str] | None = None,
     build_command: str | None = None,
     timeout_sec: int = 60,
     registry: AdapterRegistry | None = None,
+    profile: Literal["isolated", "live-e2e"] = "isolated",
+    extra_overlay_dir: Path | None = None,
 ) -> SandboxExecutionReceipt:
-    """Execute a verification command in an external OS-temp isolated sandbox and emit an unforgeable receipt."""
+    """Execute a verification command in an external OS-temp sandbox and emit an unforgeable receipt."""
     resolved_project = Path(project_root).resolve(strict=False)
-    try:
-        _assert_safe_relpath(pure_worktree_relpath, "沙箱工作区")
-    except ValueError as exc:
-        raise SandboxError("INVALID_RELPATH", str(exc)) from exc
-    pure_dir = (resolved_project / pure_worktree_relpath).resolve(strict=False)
+    raw_ws_path = Path(pure_worktree_relpath)
+    if raw_ws_path.is_absolute():
+        pure_dir = raw_ws_path.resolve(strict=False)
+        if pure_dir.is_relative_to(resolved_project):
+            rel_cand = pure_dir.relative_to(resolved_project).as_posix()
+            display_relpath = rel_cand if rel_cand and rel_cand != "." else pure_dir.name or "pure"
+        else:
+            display_relpath = pure_dir.name or "pure"
+    else:
+        try:
+            _assert_safe_relpath(pure_worktree_relpath, "沙箱工作区")
+        except ValueError as exc:
+            raise SandboxError("INVALID_RELPATH", str(exc)) from exc
+        pure_dir = (resolved_project / pure_worktree_relpath).resolve(strict=False)
+        display_relpath = pure_worktree_relpath
     if not pure_dir.is_dir():
         raise SandboxError("PURE_WORKTREE_MISSING", f"Pure worktree does not exist: {pure_worktree_relpath}")
 
@@ -605,8 +652,21 @@ def run_sandbox_command(
     reg = registry or AdapterRegistry(pure_dir)
     py_adapter = reg.get_by_language("python")
     venv_python: Path | None = None
-    if py_adapter is not None and (pure_dir / "pyproject.toml").is_file():
-        rt = py_adapter.prepare_sandbox_env(pure_dir, sandbox_root / "py_env")
+    has_py_manifest = (pure_dir / "pyproject.toml").is_file() or any(
+        p.is_file() and p.name.startswith("requirements") and p.name.endswith(".txt")
+        for p in pure_dir.iterdir()
+    )
+    has_proj_venv = any(
+        (resolved_project / d / ("Scripts/python.exe" if os.name == "nt" else "bin/python")).is_file()
+        for d in (".venv", "venv")
+    )
+    if py_adapter is not None and (has_py_manifest or has_proj_venv):
+        rt = py_adapter.prepare_sandbox_env(
+            pure_dir,
+            sandbox_root / "py_env",
+            allow_network=(profile == "live-e2e"),
+            project_root=resolved_project,
+        )
         venv_python = rt.venv_python
 
     # Snapshot pure_dir hash before execution to guarantee zero tampering
@@ -616,6 +676,9 @@ def run_sandbox_command(
     run_dir = sandbox_root / "runs" / receipt_id
     overlay_dir = run_dir / "overlay"
     _copy_overlay_from_pure(pure_dir, overlay_dir)
+
+    if extra_overlay_dir is not None:
+        _copy_extra_overlay(extra_overlay_dir, overlay_dir)
 
     for rel, content in sorted(eph_map.items()):
         dst = overlay_dir / rel
@@ -666,14 +729,16 @@ def run_sandbox_command(
                 referenced_tokens.update(toks)
                 has_invocation_or_import = has_invocation_or_import or inv
 
-    # 5. Prepare isolated environment and substitute python binary if venv_python available
-    env = _build_isolated_env(overlay_dir, sandbox_root, venv_python=venv_python)
+    # 5. Prepare execution environment and substitute python/pytest binary if venv_python available
+    env = _build_isolated_env(overlay_dir, sandbox_root, venv_python=venv_python, profile=profile)
 
     def _resolve_py_argv(argv_in: list[str]) -> list[str]:
         out = list(argv_in)
         exe = _normalize_exe_name(out[0])
         if exe in ("python", "python3"):
             out[0] = str(venv_python) if (venv_python is not None and venv_python.is_file()) else sys.executable
+        elif exe == "pytest" and venv_python is not None and venv_python.is_file():
+            out = [str(venv_python), "-m", "pytest", *out[1:]]
         return out
 
     stdout_path = run_dir / "stdout.log"
@@ -747,7 +812,7 @@ def run_sandbox_command(
         receipt_id=receipt_id,
         session_id=session_id,
         dispatch_id=dispatch_id,
-        worktree_relpath=pure_worktree_relpath,
+        worktree_relpath=display_relpath,
         build_command=build_command,
         command=command,
         ephemeral_files_count=len(eph_map),

@@ -85,7 +85,15 @@ class PythonAdapter(TreeSitterAdapter):
     language_id = "python"
     file_extensions = (".py",)
     comment_node_types = frozenset({"comment"})
-    manifest_filenames = ("pyproject.toml", "uv.lock", "requirements.txt", "setup.cfg", "setup.py")
+    manifest_filenames = (
+        "pyproject.toml",
+        "uv.lock",
+        "requirements.txt",
+        "requirements-dev.txt",
+        "requirements_dev.txt",
+        "setup.cfg",
+        "setup.py",
+    )
 
     def get_language_for_file(self, file_relpath: str) -> Language:
         return _PY_LANGUAGE
@@ -610,17 +618,48 @@ class PythonAdapter(TreeSitterAdapter):
                     _visit_class(defn, None)
         return result
 
-    def prepare_sandbox_env(self, worktree_path: Path, external_sandbox_dir: Path) -> SandboxRuntimeInfo:
+    def prepare_sandbox_env(
+        self,
+        worktree_path: Path,
+        external_sandbox_dir: Path,
+        *,
+        allow_network: bool = False,
+        project_root: Path | None = None,
+    ) -> SandboxRuntimeInfo:
         external_sandbox_dir.mkdir(parents=True, exist_ok=True)
-        deps_hash = hash_manifest_files(worktree_path, self.manifest_filenames)
-        venv_dir = external_sandbox_dir / f"venv-{deps_hash[:12]}"
+        resolved_wt = Path(worktree_path).resolve(strict=False)
+        req_files = sorted(
+            p.name
+            for p in resolved_wt.iterdir()
+            if p.is_file() and p.name.startswith("requirements") and p.name.endswith(".txt")
+        )
+        manifest_names = tuple(dict.fromkeys([*self.manifest_filenames, *req_files]))
+        mode_tag = "live" if allow_network else "iso"
+        deps_hash = hash_manifest_files(resolved_wt, manifest_names)
+        venv_dir = external_sandbox_dir / f"venv-{mode_tag}-{deps_hash[:12]}"
         venv_python = venv_dir / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
         marker = venv_dir / ".v0x_deps_ready"
 
-        if not (venv_python.is_file() and marker.is_file()):
+        def _find_project_venv_python(root: Path | None) -> Path | None:
+            if root is None:
+                return None
+            resolved_root = Path(root).resolve(strict=False)
+            for cand_dir in (".venv", "venv"):
+                py = resolved_root / cand_dir / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+                if py.is_file():
+                    return py
+            return None
+
+        has_pyproject = (resolved_wt / "pyproject.toml").is_file()
+        has_requirements = bool(req_files)
+
+        if not (venv_python.is_file() and marker.is_file()) and (has_pyproject or has_requirements):
             env = os.environ.copy()
             env.pop("VIRTUAL_ENV", None)
             env.pop("UV_PROJECT_ENVIRONMENT", None)
+            if allow_network:
+                env.pop("UV_OFFLINE", None)
+                env.pop("PIP_NO_INDEX", None)
             env.setdefault("UV_LINK_MODE", "copy")
             subprocess.run(
                 ["uv", "venv", str(venv_dir)],
@@ -631,18 +670,19 @@ class PythonAdapter(TreeSitterAdapter):
                 errors="replace",
                 check=False,
             )
-            # Install ONLY third-party dependencies (--no-emit-project); NEVER install the target project itself!
             deps_ok = True
-            if (worktree_path / "pyproject.toml").is_file() and venv_python.is_file():
-                reqs_file = external_sandbox_dir / f"reqs-{deps_hash[:12]}.txt"
+            offline = (not allow_network) or (os.environ.get("UV_OFFLINE") == "1" and not allow_network)
+            if has_pyproject and venv_python.is_file():
+                # Install ONLY third-party dependencies (--no-emit-project); NEVER install the target project itself!
+                reqs_file = external_sandbox_dir / f"reqs-{mode_tag}-{deps_hash[:12]}.txt"
                 export_cmd = ["uv", "export", "--no-emit-project", "--no-hashes", "-o", str(reqs_file)]
-                if (worktree_path / "uv.lock").is_file():
+                if (resolved_wt / "uv.lock").is_file():
                     export_cmd.insert(2, "--frozen")
-                if os.environ.get("UV_OFFLINE") == "1":
+                if offline:
                     export_cmd.append("--offline")
                 exp = subprocess.run(
                     export_cmd,
-                    cwd=str(worktree_path),
+                    cwd=str(resolved_wt),
                     env=env,
                     capture_output=True,
                     encoding="utf-8",
@@ -660,7 +700,7 @@ class PythonAdapter(TreeSitterAdapter):
                         "-r",
                         str(reqs_file),
                     ]
-                    if os.environ.get("UV_OFFLINE") == "1":
+                    if offline:
                         pip_cmd.append("--offline")
                     pip_proc = subprocess.run(
                         pip_cmd,
@@ -674,14 +714,53 @@ class PythonAdapter(TreeSitterAdapter):
                     deps_ok = pip_proc.returncode == 0
                 else:
                     deps_ok = False
+            elif has_requirements and venv_python.is_file():
+                for rf_name in req_files:
+                    pip_cmd = [
+                        "uv",
+                        "pip",
+                        "install",
+                        "--python",
+                        str(venv_python),
+                        "-r",
+                        str(resolved_wt / rf_name),
+                    ]
+                    if offline:
+                        pip_cmd.append("--offline")
+                    pip_proc = subprocess.run(
+                        pip_cmd,
+                        cwd=str(external_sandbox_dir),
+                        env=env,
+                        capture_output=True,
+                        encoding="utf-8",
+                        errors="replace",
+                        check=False,
+                    )
+                    if pip_proc.returncode != 0:
+                        deps_ok = False
+                        break
             if venv_python.is_file() and deps_ok:
                 marker.write_text(deps_hash, encoding="utf-8")
+
+        chosen_python: Path | None = None
+        if venv_python.is_file() and marker.is_file():
+            chosen_python = venv_python
+        elif not allow_network:
+            # In isolated offline mode, prefer target project's existing venv over falling back to V0x's own python.
+            chosen_python = _find_project_venv_python(project_root) or _find_project_venv_python(resolved_wt)
+            if chosen_python is None and venv_python.is_file():
+                chosen_python = venv_python
+        elif venv_python.is_file():
+            # In live-e2e mode, always use the freshly built sandbox venv so missing deps in requirements.txt surface!
+            chosen_python = venv_python
+        else:
+            chosen_python = _find_project_venv_python(project_root)
 
         return SandboxRuntimeInfo(
             language=self.language_id,
             sandbox_dir=external_sandbox_dir,
             deps_manifest_hash=deps_hash,
-            venv_python=venv_python if venv_python.is_file() else None,
+            venv_python=chosen_python,
             env_overrides={"PYTHONDONTWRITEBYTECODE": "1"},
             available_test_runners=["pytest", "python -m unittest"],
         )
