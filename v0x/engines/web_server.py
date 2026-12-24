@@ -497,6 +497,14 @@ def build_session_snapshot(project_root: Path, session_id: str | None = None) ->
     progress_pct = _compute_progress_percent(cur_state, paused_from, readiness_score, latest_stage_rank)
     pending_count = sum(1 for d in dispatches if d.get("status") == "PENDING")
 
+    hp_raw = payload.get("hyperparams") if isinstance(payload.get("hyperparams"), dict) else {}
+    mod_stab = payload.get("module_stability") if isinstance(payload.get("module_stability"), dict) else {}
+    freeze_status_list = [
+        mod_stab[mid]
+        for mid in sorted(mod_stab.keys())
+        if isinstance(mod_stab[mid], dict)
+    ]
+
     return {
         "ok": True,
         "version": __version__,
@@ -517,6 +525,19 @@ def build_session_snapshot(project_root: Path, session_id: str | None = None) ->
             "updated_at": str(target_row["updated_at"]),
             "raw_goal": str(payload.get("raw_goal") or ""),
             "target_languages": list(payload.get("target_languages") or []),
+            "hyperparams": {
+                "alignment_threshold": float(hp_raw.get("alignment_threshold", 98.0)),
+                "max_rounds": int(hp_raw.get("max_rounds", 6)),
+                "stagnation_limit": int(hp_raw.get("stagnation_limit", 2)),
+                "freeze_consecutive_rounds": int(hp_raw.get("freeze_consecutive_rounds", 2)),
+            },
+            "alignment_score": float(payload.get("latest_alignment_score", 0.0)),
+            "field_alignment_stats": payload.get("latest_field_alignment_stats"),
+            "adjacent_steady_state": bool(payload.get("latest_adjacent_steady_state", False)),
+            "frozen_module_ids": list(payload.get("frozen_module_ids") or []),
+            "module_freeze_status": freeze_status_list,
+            "frozen_pure_code_sha256": str(payload.get("frozen_pure_code_sha256") or ""),
+            "archived_tests_relpath": payload.get("archived_tests_relpath"),
             "layer": layer,
             "progress_percent": progress_pct,
             "stage_rank": latest_stage_rank,

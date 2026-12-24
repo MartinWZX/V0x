@@ -16,7 +16,10 @@
 4. 若目标为含具体方法的抽象基类（`ABC`/`abstract class`），请在 `ephemeral_test_files` 中定义最小具体测试子类实例化实测；若 `T2` 为无自定义方法的 `enum`/数据模型，请实测合法构造、非法边界拒绝与序列化。
 5. 强制非空输出与独立行映射：严禁静默 `assert` 无输出！共享同一回执的多条用例必须对应互不相同的独立输出行且 `verbatim_output_substring` 非空白互异；每条 `passed=true` 用例的 `observed_exit_code` 必须与 `expects_nonzero_exit` 严格一致。
 
-[CURRENT TIER DIRECTIVE]
+[CURRENT TIER DIRECTIVE & 3-WINDOW ISOLATION]
+- 5A（L1 函数级 + L2 类型/类别级）：极小纯净窗口，仅测单实体与内联私有助手。
+- 5B（L3 模块级 + L4 跨模块流）：依赖子图窗口，仅含目标模块及其直接上下游接口契约签名。
+- 5C（L5 全项目黑盒 E2E）：纯黑盒窗口，屏蔽内部源码，仅依据验收标准与外部入口契约实测，专抓伪实现与假跑通。
 当前测试层级：{{ test_tier }} | 目标实体：{{ target_entity_id }} | 目标语言：{{ language }}
 {{ tier_specific_directive }}
 

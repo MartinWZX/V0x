@@ -26,6 +26,52 @@ from v0x.infra.worktree_manager import (
 
 _MAX_T1_SLICE_BYTES = 12 * 1024  # 12 KiB max T1 slice including inlined private helpers
 _MIN_FINAL_DOC_BYTES = 50
+_CORE_REQUIRED_DOCS: frozenset[str] = frozenset({"README.md", "API_DOCS.md"})
+_OPTIONAL_COMPANION_DOCS: frozenset[str] = frozenset(
+    {"ARCHITECTURE.md", "DEPLOYMENT.md", "CHANGELOG.md", "LICENSE", "LICENSE.md"}
+)
+
+
+def _is_allowed_engineering_doc(relpath: str) -> bool:
+    norm = relpath.replace("\\", "/")
+    if norm.startswith(("docs/bootstrap_audit/", "docs/v0x_audit/")):
+        return False
+    if norm in _CORE_REQUIRED_DOCS or norm in _OPTIONAL_COMPANION_DOCS:
+        return True
+    if norm.startswith("docs/") and norm.endswith(".md"):
+        return True
+    return False
+
+
+def _collect_neighbor_interface_contracts(
+    target_module_ids: Sequence[str],
+    ast_index: ASTIndex,
+) -> str:
+    """Collect public interface signatures of direct upstream & downstream modules (Window 5B)."""
+    targets = set(target_module_ids)
+    neighbors: set[str] = set()
+    for mid in targets:
+        neighbors.update(ast_index.module_dependencies.get(mid, set()))
+    for mod, deps in ast_index.module_dependencies.items():
+        if deps & targets:
+            neighbors.add(mod)
+    neighbors -= targets
+    neighbors -= ast_index.empty_package_markers
+    if not neighbors:
+        return ""
+    lines: list[str] = []
+    for n_mod in sorted(neighbors):
+        mod_sigs = [
+            f"  {ast_index.signatures[eid]}"
+            for eid, ent in sorted(ast_index.entities.items())
+            if ent.file_path == n_mod
+            and ent.entity_type in ("function", "type_container")
+            and ent.visibility == "public"
+            and eid in ast_index.signatures
+        ]
+        if mod_sigs:
+            lines.append(f"# Interface contract: {n_mod}\n" + "\n".join(mod_sigs))
+    return "\n\n".join(lines)
 
 
 @dataclass
@@ -159,6 +205,7 @@ def pre_test_slice_hook(
                 message=f"Prepared T3 slice for flow {flow.flow_id}.",
             ),
             sliced_source="\n\n".join(chunks),
+            related_type_dtos=_collect_neighbor_interface_contracts(flow.ordered_modules, ast_index),
         )
 
     if tier == TestTier.T5_PROJECT_E2E:
@@ -177,14 +224,30 @@ def pre_test_slice_hook(
                     blocked_items=missing_mods,
                 )
             )
-        summary_lines = [f"- {m}" for m in sorted(v0_module_ids)]
+        # Window 5C: pure black-box E2E — ZERO internal source code, ONLY external contracts & acceptance criteria
+        ext_contracts: list[str] = [
+            f"Project: {v0_prd.project_name}",
+            f"Business Goal: {v0_prd.business_goal}",
+            "Positive Boundaries:\n" + "\n".join(f"- {b}" for b in v0_prd.boundaries.positive_boundaries),
+            "Negative Boundaries:\n" + "\n".join(f"- {b}" for b in v0_prd.boundaries.negative_boundaries),
+            "E2E Acceptance Criteria:\n" + "\n".join(f"- {s}" for s in v0_prd.e2e_acceptance_scenarios),
+            "External Entrypoints / Modules:\n" + "\n".join(f"- {m}" for m in sorted(v0_module_ids)),
+        ]
+        if v0_prd.cross_module_flows:
+            ext_contracts.append(
+                "Cross-Module Contracts:\n"
+                + "\n".join(
+                    f"- {fl.flow_id}: in={fl.input_payload_contract} | out={fl.expected_output_contract}"
+                    for fl in v0_prd.cross_module_flows
+                )
+            )
         return TestSliceResult(
             hook_result=HookExecutionResult(
                 hook_name="Hook2:pre_test_slice",
                 passed=True,
-                message="Prepared T5 E2E slice.",
+                message="Prepared T5 black-box E2E slice (internal source hidden).",
             ),
-            sliced_source="Modules:\n" + "\n".join(summary_lines),
+            sliced_source="\n\n".join(ext_contracts),
         )
 
     # T1, T2, T4 target an entity in ast_index
@@ -240,6 +303,9 @@ def pre_test_slice_hook(
 
     if tier == TestTier.T4_MODULE:
         sliced = raw_bytes.decode("utf-8", errors="replace")
+        neighbor_contracts = _collect_neighbor_interface_contracts([ent.file_path], ast_index)
+        if neighbor_contracts:
+            dtos.append(neighbor_contracts)
     elif tier == TestTier.T2_TYPE_CONTAINER:
         span = ast_index.stripped_byte_spans.get(target_entity_id)
         sliced = (
@@ -473,6 +539,7 @@ def post_assembly_integrity_hook(
     v0_prd: PRDSpec,
     registry: AdapterRegistry | None = None,
     auto_reset_on_fail: bool = True,
+    expected_pure_final_tree_hash: str | None = None,
 ) -> HookExecutionResult:
     """Hook 4: dual-anchor AST & static-asset integrity verification for final assembly."""
     resolved_wt = Path(wt_path).resolve(strict=False)
@@ -508,7 +575,7 @@ def post_assembly_integrity_hook(
 
     touched = set(changes.modified) | set(changes.created)
     assigned_set = {p.replace("\\", "/") for p in assigned_source_relpaths}
-    doc_files = {"README.md", "API_DOCS.md"}
+    doc_files = set(_CORE_REQUIRED_DOCS)
 
     # Forbid writing into audit directories (deterministic visualizer owns those)
     for rel in sorted(touched):
@@ -521,25 +588,26 @@ def post_assembly_integrity_hook(
     for rel in sorted(touched & undeclared_empty):
         blocked.append(f"EMPTY_INIT_MODIFICATION_FORBIDDEN: {rel}")
 
-    # 2. Three-mode exact file set equation
+    # 2. Three-mode exact file set equation (optional companion engineering docs permitted in finalize_docs/single_shot)
     if assembly_mode == "annotate_batch":
         if not touched:
             blocked.append("EMPTY_ANNOTATION_BATCH")
         for rel in sorted(touched):
-            if rel in doc_files:
+            if _is_allowed_engineering_doc(rel):
                 blocked.append(f"DOCS_FORBIDDEN_IN_ANNOTATE_BATCH: {rel}")
             elif rel not in assigned_set:
                 blocked.append(f"FILE_OUTSIDE_ASSIGNED_BATCH: {rel}")
     elif assembly_mode == "finalize_docs":
-        for rel in sorted(touched - doc_files):
-            blocked.append(f"SOURCE_EDIT_FORBIDDEN_IN_FINALIZE_DOCS: {rel}")
+        for rel in sorted(touched):
+            if not _is_allowed_engineering_doc(rel):
+                blocked.append(f"SOURCE_EDIT_FORBIDDEN_IN_FINALIZE_DOCS: {rel}")
         for doc_rel in sorted(doc_files):
             dp = resolved_wt / doc_rel
             if not dp.is_file() or dp.stat().st_size < _MIN_FINAL_DOC_BYTES:
                 blocked.append(f"MISSING_OR_SHORT_DOC: {doc_rel} (< {_MIN_FINAL_DOC_BYTES} bytes)")
     else:  # single_shot
-        for rel in sorted(touched - doc_files):
-            if rel not in assigned_set:
+        for rel in sorted(touched):
+            if not _is_allowed_engineering_doc(rel) and rel not in assigned_set:
                 blocked.append(f"FILE_OUTSIDE_ASSIGNED_BATCH: {rel}")
         for doc_rel in sorted(doc_files):
             dp = resolved_wt / doc_rel
@@ -561,6 +629,10 @@ def post_assembly_integrity_hook(
         if re_strip.functional_assets_hash != pure_final_functional_assets_hash:
             blocked.append(
                 f"FUNCTIONAL_ASSETS_HASH_DRIFTED: expected {pure_final_functional_assets_hash}, got {re_strip.functional_assets_hash}"
+            )
+        if expected_pure_final_tree_hash and re_strip.pure_tree_hash != expected_pure_final_tree_hash:
+            blocked.append(
+                f"PURE_FINAL_TREE_HASH_DRIFTED: expected {expected_pure_final_tree_hash}, got {re_strip.pure_tree_hash}"
             )
 
         if set(re_strip.source_files) != set(pure_final_ast.source_files):

@@ -180,6 +180,92 @@ class TreeSitterAdapter(LanguageAdapter):
                     seen.append(candidate)
         return seen
 
+    def extract_local_variables_in_span(
+        self,
+        source_bytes: bytes,
+        start_byte: int,
+        end_byte: int,
+        file_relpath: str = "",
+    ) -> list[tuple[str, int]]:
+        """Extract first-seen local variable declarations (name, 1-based line) inside a function span."""
+        normalized = decode_and_normalize_source(source_bytes, file_relpath or "<source>")
+        tree = self.parse_bytes(normalized, file_relpath)
+        target = tree.root_node.descendant_for_byte_range(start_byte, end_byte)
+        if target is None:
+            return []
+        while (
+            target.parent is not None
+            and target.parent.start_byte == start_byte
+            and target.parent.end_byte == end_byte
+        ):
+            target = target.parent
+
+        body = target.child_by_field_name("body") or target
+        nested_scope_types = frozenset(
+            {
+                "function_definition",
+                "async_function_definition",
+                "function_declaration",
+                "method_definition",
+                "method_declaration",
+                "class_definition",
+                "class_declaration",
+                "arrow_function",
+                "function_expression",
+                "lambda",
+                "closure_expression",
+                "func_literal",
+            }
+        )
+
+        def _text(node: Node) -> str:
+            return normalized[node.start_byte : node.end_byte].decode("utf-8", errors="replace").strip()
+
+        def _collect_identifiers(node: Node | None, out: list[tuple[str, int]]) -> None:
+            if node is None:
+                return
+            if node.type == "identifier":
+                out.append((_text(node), node.start_point.row + 1))
+            elif node.type in ("expression_list", "pattern_list", "tuple_pattern", "list_pattern"):
+                for ch in node.named_children:
+                    _collect_identifiers(ch, out)
+            elif node.type == "pointer_declarator":
+                _collect_identifiers(node.child_by_field_name("declarator"), out)
+
+        raw_vars: list[tuple[str, int]] = []
+        stack: list[Node] = list(reversed(body.children))
+        while stack:
+            node = stack.pop()
+            if node.type in nested_scope_types and node != target:
+                continue
+            nt = node.type
+            if nt in ("assignment", "annotated_assignment", "short_var_declaration"):
+                left = node.child_by_field_name("left")
+                _collect_identifiers(left, raw_vars)
+            elif nt == "named_expression":
+                _collect_identifiers(node.child_by_field_name("name"), raw_vars)
+            elif nt == "for_statement":
+                _collect_identifiers(node.child_by_field_name("left"), raw_vars)
+            elif nt in ("variable_declarator", "var_spec"):
+                _collect_identifiers(node.child_by_field_name("name"), raw_vars)
+            elif nt == "let_declaration":
+                _collect_identifiers(node.child_by_field_name("pattern"), raw_vars)
+            elif nt == "init_declarator":
+                _collect_identifiers(node.child_by_field_name("declarator"), raw_vars)
+            if node.child_count:
+                stack.extend(reversed(node.children))
+
+        seen: set[str] = set()
+        deduped: list[tuple[str, int]] = []
+        for name, line_no in raw_vars:
+            if not name or name == "_" or not name.replace("_", "a").replace("$", "a").isalnum():
+                continue
+            if name in seen:
+                continue
+            seen.add(name)
+            deduped.append((name, line_no))
+        return deduped
+
     def _disambiguate_entity_id(self, base_id: str, counts: dict[str, int]) -> str:
         c = counts.get(base_id, 0) + 1
         counts[base_id] = c

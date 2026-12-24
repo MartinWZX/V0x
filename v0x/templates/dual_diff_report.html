@@ -168,7 +168,12 @@
     <div id="fast-fail-body"></div>
   </div>
 
-  <div class="grid">
+  <div id="field-stats-card" class="card" style="display:none;margin-bottom:16px;">
+    <h2 id="field-stats-title">Schema Field-Level Alignment</h2>
+    <div id="field-stats-body" class="meta" style="margin-top:0;"></div>
+  </div>
+
+  <div class="grid" style="margin-bottom:16px;">
     <div class="card">
       <h2 id="vertical-title">Vertical Diff vs Anchor</h2>
       <div id="vertical-list"></div>
@@ -176,6 +181,17 @@
     <div class="card">
       <h2 id="horizontal-title">Horizontal Diff vs Previous</h2>
       <div id="horizontal-list"></div>
+    </div>
+  </div>
+
+  <div id="field-diff-grid" class="grid" style="display:none;">
+    <div class="card">
+      <h2 id="vertical-field-title">Schema Key-Level Diff vs Anchor</h2>
+      <div id="vertical-field-list"></div>
+    </div>
+    <div class="card">
+      <h2 id="horizontal-field-title">Schema Key-Level Diff vs Previous</h2>
+      <div id="horizontal-field-list"></div>
     </div>
   </div>
 
@@ -192,6 +208,9 @@
           converged: "CONVERGED",
           fastFail: "FAST-FAIL",
           stagnation: "STAGNATION",
+          steadyState: "STEADY STATE",
+          alignment: "Alignment",
+          frozenMods: "Frozen Modules",
           anchor: "Anchor",
           prev: "Prev",
           current: "Current",
@@ -201,6 +220,13 @@
           failedEntities: "Failed Entities",
           verticalDiff: "Vertical Diff",
           horizontalDiff: "Horizontal Diff",
+          fieldStatsTitle: "Schema Field-Level Alignment",
+          verticalFieldDiff: "Schema Key-Level Diff",
+          horizontalFieldDiff: "Schema Key-Level Diff",
+          alignedKeys: "Aligned Keys",
+          addedLabel: "Added",
+          modifiedLabel: "Modified",
+          removedLabel: "Removed",
           vs: "vs",
           zeroDiffs: "Zero differences.",
           expected: "Expected",
@@ -223,6 +249,9 @@
           converged: "已收敛",
           fastFail: "快速失败",
           stagnation: "检测到停滞",
+          steadyState: "相邻稳态",
+          alignment: "对齐度",
+          frozenMods: "冻结模块",
           anchor: "锚点版本",
           prev: "上一轮",
           current: "当前版本",
@@ -232,6 +261,13 @@
           failedEntities: "失败实体",
           verticalDiff: "纵向差异",
           horizontalDiff: "横向差异",
+          fieldStatsTitle: "Schema 字段级对齐统计",
+          verticalFieldDiff: "Schema 键级纵向差异",
+          horizontalFieldDiff: "Schema 键级横向差异",
+          alignedKeys: "已对齐键",
+          addedLabel: "新增",
+          modifiedLabel: "修改",
+          removedLabel: "删除",
           vs: "对比",
           zeroDiffs: "零差异。",
           expected: "期望契约",
@@ -334,16 +370,26 @@
           badgesEl.appendChild(sp);
         }
         addBadge(t("stageRank") + " " + String(data.stage_rank ?? 0) + "/7", "");
+        if (data.phase === "post_v0_convergence" && data.alignment_score !== undefined) {
+          addBadge(
+            t("alignment") + " " + Number(data.alignment_score).toFixed(1) + "% / θ=" + Number(data.alignment_threshold ?? 100).toFixed(0) + "%",
+            Number(data.alignment_score) >= Number(data.alignment_threshold ?? 100) ? "ok" : "warn"
+          );
+        }
+        if (data.adjacent_steady_state) addBadge(t("steadyState"), "ok");
         if (data.is_converged) addBadge(t("converged"), "ok");
         if (data.fast_fail_triggered) addBadge(t("fastFail"), "err");
         if (data.stagnation_detected) addBadge(t("stagnation"), "warn");
 
         const metaEl = document.getElementById("meta-line");
+        const frozenList = Array.isArray(data.frozen_module_ids) ? data.frozen_module_ids : [];
+        const frozenPart = frozenList.length > 0 ? " | " + t("frozenMods") + ": " + frozenList.join(", ") : "";
         metaEl.textContent =
           t("anchor") + ": " + String(data.anchor_version_tag || "") +
           " | " + t("prev") + ": " + String(data.prev_version_tag || "") +
           " | " + t("current") + ": " + String(data.current_version_tag || "") +
-          " | " + t("fingerprint") + ": " + String(data.progress_fingerprint || "").slice(0, 12);
+          " | " + t("fingerprint") + ": " + String(data.progress_fingerprint || "").slice(0, 12) +
+          frozenPart;
 
         if (data.raw_prompt_banner) {
           const bannerEl = document.getElementById("raw-banner");
@@ -374,6 +420,71 @@
 
         renderDiffList("vertical-list", data.vertical_diff_vs_anchor || []);
         renderDiffList("horizontal-list", data.horizontal_diff_vs_prev || []);
+
+        function renderFieldDiffList(containerId, items) {
+          const root = document.getElementById(containerId);
+          root.textContent = "";
+          if (!items || items.length === 0) {
+            const p = document.createElement("div");
+            p.className = "empty";
+            p.textContent = t("zeroDiffs");
+            root.appendChild(p);
+            return;
+          }
+          for (const item of items) {
+            const box = document.createElement("div");
+            box.className = "diff-item";
+            const head = document.createElement("div");
+            head.className = "diff-head";
+            const ent = document.createElement("span");
+            ent.textContent = String(item.schema_key || item.entity_id || "");
+            const v = document.createElement("span");
+            const rawV = String(item.verdict || "");
+            v.className = "verdict " + rawV;
+            v.textContent = String(item.change_kind || rawV);
+            head.appendChild(ent);
+            head.appendChild(v);
+            box.appendChild(head);
+            const detail = document.createElement("div");
+            detail.className = "diff-detail";
+            detail.textContent =
+              t("expected") + ": " + String(item.base_value || "") +
+              "\n" + t("actual") + ": " + String(item.current_value || "");
+            box.appendChild(detail);
+            root.appendChild(box);
+          }
+        }
+
+        const fStatsCard = document.getElementById("field-stats-card");
+        const fStatsBody = document.getElementById("field-stats-body");
+        document.getElementById("field-stats-title").textContent = t("fieldStatsTitle");
+        if (data.field_alignment_stats) {
+          const fs = data.field_alignment_stats;
+          fStatsCard.style.display = "block";
+          fStatsBody.textContent =
+            t("alignedKeys") + ": " + String(fs.matched_keys) + "/" + String(fs.total_keys) +
+            " (" + Number(fs.field_alignment_percent || 0).toFixed(1) + "%)" +
+            " | +" + t("addedLabel") + ": " + String(fs.added_keys) +
+            " | ~" + t("modifiedLabel") + ": " + String(fs.modified_keys) +
+            " | -" + t("removedLabel") + ": " + String(fs.removed_keys);
+        } else {
+          fStatsCard.style.display = "none";
+        }
+
+        const vFields = data.vertical_field_diffs || [];
+        const hFields = data.horizontal_field_diffs || [];
+        const fGrid = document.getElementById("field-diff-grid");
+        if (vFields.length > 0 || hFields.length > 0 || data.field_alignment_stats) {
+          fGrid.style.display = "grid";
+          document.getElementById("vertical-field-title").textContent =
+            t("verticalFieldDiff") + " (" + String(data.current_version_tag || "") + " " + t("vs") + " " + String(data.anchor_version_tag || "") + ")";
+          document.getElementById("horizontal-field-title").textContent =
+            t("horizontalFieldDiff") + " (" + String(data.current_version_tag || "") + " " + t("vs") + " " + String(data.prev_version_tag || "") + ")";
+          renderFieldDiffList("vertical-field-list", vFields);
+          renderFieldDiffList("horizontal-field-list", hFields);
+        } else {
+          fGrid.style.display = "none";
+        }
       }
 
       function setLang(lang, notifyParent) {

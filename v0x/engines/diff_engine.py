@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 from collections import deque
-from typing import Iterable, Sequence
+import json
+from typing import Any, Iterable, Literal, Optional, Sequence
 
 from v0x.core.schemas import (
     DiffItem,
     PRDSpec,
     PatchWorkOrder,
+    SchemaFieldAlignmentStats,
+    SchemaFieldDiffItem,
     SemanticVerdict,
     TierTestReport,
     extract_base_symbol_name,
@@ -518,6 +521,7 @@ def build_patch_work_order(
     vertical_diffs: Sequence[DiffItem],
     frozen_entity_ids: Sequence[str],
     extra_action_items: Sequence[str] = (),
+    field_diffs: Sequence[SchemaFieldDiffItem] = (),
 ) -> PatchWorkOrder:
     """Build PatchWorkOrder with strictly disjoint write/delete allowlists and full 4D freeze list."""
     frozen_set = set(frozen_entity_ids)
@@ -579,6 +583,9 @@ def build_patch_work_order(
     # Ensure at least one allowlist is non-empty (fallback to all v0 module files)
     if not write_files and not delete_files:
         write_files.update(v0_mod_files)
+    for fd in field_diffs:
+        if fd.change_kind != "MATCHED":
+            actions.append(f"[{fd.schema_key}] {fd.change_kind}: {fd.base_value} -> {fd.current_value}")
     if not actions:
         actions.append("Align implementation with locked v0 specification.")
 
@@ -592,7 +599,282 @@ def build_patch_work_order(
         failed_test_reports=list(failed_test_reports),
         vertical_diffs=list(vertical_diffs),
         action_items=actions,
+        field_diffs=list(field_diffs),
     )
+
+
+def compute_1hop_dependency_slice(
+    changed_files: Sequence[str],
+    ast_index: ASTIndex,
+) -> list[str]:
+    """Return changed_files union direct upstream & downstream 1-hop module dependencies."""
+    changed_set = {f.replace("\\", "/") for f in changed_files if f.strip()}
+    slice_set: set[str] = {
+        f for f in changed_set if f in ast_index.entities and f not in ast_index.empty_package_markers
+    }
+    # Direct downstream (imported by changed files)
+    for mod in list(slice_set):
+        for dep in ast_index.module_dependencies.get(mod, set()):
+            if dep in ast_index.entities and dep not in ast_index.empty_package_markers:
+                slice_set.add(dep)
+    # Direct upstream (modules importing changed files)
+    for mod, deps in ast_index.module_dependencies.items():
+        if mod in ast_index.empty_package_markers or mod not in ast_index.entities:
+            continue
+        if deps & changed_set:
+            slice_set.add(mod)
+    return sorted(slice_set)
+
+
+_SEMANTIC_FIELD_NAMES: frozenset[str] = frozenset(
+    {
+        "business_goal",
+        "responsibility",
+        "description",
+        "signature",
+        "inputs_contract",
+        "outputs_contract",
+        "error_handling",
+        "positive_boundaries",
+        "negative_boundaries",
+        "e2e_acceptance_scenarios",
+        "input_payload_contract",
+        "expected_output_contract",
+        "inter_module_contracts",
+    }
+)
+
+
+def _canonicalize_field_value(value: Any) -> str:
+    if isinstance(value, str):
+        return value.strip()
+    return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+
+
+def flatten_prd_to_schema_keys(prd: PRDSpec) -> dict[str, tuple[Optional[str], str, str, Any]]:
+    """Flatten every canonical PRDSpec field into deterministic (module_id, entity_id, field_name, value)."""
+    proj_eid = f"project::{prd.project_name}"
+    out: dict[str, tuple[Optional[str], str, str, Any]] = {
+        "project_name": (None, proj_eid, "project_name", prd.project_name),
+        "target_languages": (None, proj_eid, "target_languages", sorted(prd.target_languages)),
+        "business_goal": (None, proj_eid, "business_goal", prd.business_goal),
+        "boundaries.positive_boundaries": (
+            None,
+            "project::positive_boundary",
+            "positive_boundaries",
+            sorted(prd.boundaries.positive_boundaries),
+        ),
+        "boundaries.negative_boundaries": (
+            None,
+            "project::negative_boundary",
+            "negative_boundaries",
+            sorted(prd.boundaries.negative_boundaries),
+        ),
+        "required_static_assets": (None, proj_eid, "required_static_assets", sorted(prd.required_static_assets)),
+        "e2e_acceptance_scenarios": (
+            None,
+            proj_eid,
+            "e2e_acceptance_scenarios",
+            sorted(prd.e2e_acceptance_scenarios),
+        ),
+    }
+
+    for mod in sorted(prd.modules, key=lambda m: m.entity_id):
+        mid = mod.entity_id
+        mp = f"modules[{mid}]"
+        out[f"{mp}.language"] = (mid, mid, "language", mod.language)
+        out[f"{mp}.responsibility"] = (mid, mid, "responsibility", mod.responsibility)
+        out[f"{mp}.dependencies"] = (mid, mid, "dependencies", sorted(mod.dependencies))
+
+        for gvar in sorted(mod.global_variables, key=lambda v: v.name):
+            vp = f"{mp}.global_variables[{gvar.name}]"
+            veid = f"{mid}::{gvar.name}"
+            out[f"{vp}.scope"] = (mid, veid, "scope", gvar.scope)
+            out[f"{vp}.data_type"] = (mid, veid, "data_type", gvar.data_type)
+            out[f"{vp}.description"] = (mid, veid, "description", gvar.description)
+            out[f"{vp}.constraints"] = (mid, veid, "constraints", sorted(gvar.constraints))
+
+        for tc in sorted(mod.types, key=lambda t: t.entity_id):
+            tp = f"{mp}.types[{tc.entity_id}]"
+            out[f"{tp}.kind"] = (mid, tc.entity_id, "kind", tc.kind)
+            out[f"{tp}.responsibility"] = (mid, tc.entity_id, "responsibility", tc.responsibility)
+            for fld in sorted(tc.fields, key=lambda v: v.name):
+                fp = f"{tp}.fields[{fld.name}]"
+                feid = f"{tc.entity_id}.{fld.name}"
+                out[f"{fp}.data_type"] = (mid, feid, "data_type", fld.data_type)
+                out[f"{fp}.description"] = (mid, feid, "description", fld.description)
+                out[f"{fp}.constraints"] = (mid, feid, "constraints", sorted(fld.constraints))
+            for meth in sorted(tc.methods, key=lambda fn: fn.entity_id):
+                mep = f"{tp}.methods[{meth.entity_id}]"
+                out[f"{mep}.signature"] = (mid, meth.entity_id, "signature", meth.signature)
+                out[f"{mep}.responsibility"] = (mid, meth.entity_id, "responsibility", meth.responsibility)
+                out[f"{mep}.inputs_contract"] = (mid, meth.entity_id, "inputs_contract", list(meth.inputs_contract))
+                out[f"{mep}.outputs_contract"] = (mid, meth.entity_id, "outputs_contract", list(meth.outputs_contract))
+                out[f"{mep}.error_handling"] = (mid, meth.entity_id, "error_handling", sorted(meth.error_handling))
+                out[f"{mep}.calls"] = (mid, meth.entity_id, "calls", sorted(meth.calls))
+
+        for fn in sorted(mod.functions, key=lambda f: f.entity_id):
+            fnp = f"{mp}.functions[{fn.entity_id}]"
+            out[f"{fnp}.signature"] = (mid, fn.entity_id, "signature", fn.signature)
+            out[f"{fnp}.responsibility"] = (mid, fn.entity_id, "responsibility", fn.responsibility)
+            out[f"{fnp}.inputs_contract"] = (mid, fn.entity_id, "inputs_contract", list(fn.inputs_contract))
+            out[f"{fnp}.outputs_contract"] = (mid, fn.entity_id, "outputs_contract", list(fn.outputs_contract))
+            out[f"{fnp}.error_handling"] = (mid, fn.entity_id, "error_handling", sorted(fn.error_handling))
+            out[f"{fnp}.calls"] = (mid, fn.entity_id, "calls", sorted(fn.calls))
+
+    for fl in sorted(prd.cross_module_flows, key=lambda f: f.flow_id):
+        flp = f"cross_module_flows[{fl.flow_id}]"
+        feid = f"flow::{fl.flow_id}"
+        out[f"{flp}.name"] = (None, feid, "name", fl.name)
+        out[f"{flp}.ordered_modules"] = (None, feid, "ordered_modules", list(fl.ordered_modules))
+        out[f"{flp}.input_payload_contract"] = (None, feid, "input_payload_contract", fl.input_payload_contract)
+        out[f"{flp}.expected_output_contract"] = (None, feid, "expected_output_contract", fl.expected_output_contract)
+        out[f"{flp}.inter_module_contracts"] = (None, feid, "inter_module_contracts", list(fl.inter_module_contracts))
+
+    return out
+
+
+def compute_schema_field_diffs(
+    base_prd: PRDSpec | None,
+    current_prd: PRDSpec,
+    *,
+    comparison_kind: Literal["vertical_vs_anchor", "horizontal_vs_prev"] = "vertical_vs_anchor",
+    ignore_empty_reverse_negative_boundaries: bool = True,
+) -> tuple[list[SchemaFieldDiffItem], SchemaFieldAlignmentStats]:
+    """Compute exact canonical Schema key-level diffs and deterministic alignment statistics."""
+    _ = comparison_kind
+    base_map = flatten_prd_to_schema_keys(base_prd) if base_prd is not None else {}
+    cur_map = flatten_prd_to_schema_keys(current_prd)
+
+    skip_neg_bound = (
+        ignore_empty_reverse_negative_boundaries
+        and current_prd.source_mode == "reverse_engineered"
+        and len(current_prd.boundaries.negative_boundaries) == 0
+    )
+
+    diffs: list[SchemaFieldDiffItem] = []
+    matched = 0
+    added = 0
+    removed = 0
+    modified = 0
+
+    for key in sorted(set(base_map.keys()) | set(cur_map.keys())):
+        if skip_neg_bound and key == "boundaries.negative_boundaries":
+            continue
+        in_base = key in base_map
+        in_cur = key in cur_map
+        if in_base and in_cur:
+            mod_id, eid, fname, bval = base_map[key]
+            _, _, _, cval = cur_map[key]
+            bs = _canonicalize_field_value(bval)
+            cs = _canonicalize_field_value(cval)
+            if bs == cs:
+                matched += 1
+            else:
+                modified += 1
+                diffs.append(
+                    SchemaFieldDiffItem(
+                        schema_key=key,
+                        module_id=mod_id,
+                        entity_id=eid,
+                        field_name=fname,
+                        change_kind="MODIFIED",
+                        verdict=SemanticVerdict.CONFLICT,
+                        base_value=bs,
+                        current_value=cs,
+                        requires_semantic_check=(fname in _SEMANTIC_FIELD_NAMES),
+                    )
+                )
+        elif in_base:
+            mod_id, eid, fname, bval = base_map[key]
+            removed += 1
+            diffs.append(
+                SchemaFieldDiffItem(
+                    schema_key=key,
+                    module_id=mod_id,
+                    entity_id=eid,
+                    field_name=fname,
+                    change_kind="REMOVED",
+                    verdict=SemanticVerdict.MISSING,
+                    base_value=_canonicalize_field_value(bval),
+                    current_value="ABSENT",
+                    requires_semantic_check=(fname in _SEMANTIC_FIELD_NAMES),
+                )
+            )
+        else:
+            mod_id, eid, fname, cval = cur_map[key]
+            added += 1
+            diffs.append(
+                SchemaFieldDiffItem(
+                    schema_key=key,
+                    module_id=mod_id,
+                    entity_id=eid,
+                    field_name=fname,
+                    change_kind="ADDED",
+                    verdict=SemanticVerdict.REDUNDANT if base_prd is not None else SemanticVerdict.EQUIVALENT,
+                    base_value="ABSENT",
+                    current_value=_canonicalize_field_value(cval),
+                    requires_semantic_check=(fname in _SEMANTIC_FIELD_NAMES),
+                )
+            )
+
+    total = matched + added + removed + modified
+    pct = 100.0 if total == 0 else round((matched / total) * 100.0, 2)
+    stats = SchemaFieldAlignmentStats(
+        total_keys=total,
+        matched_keys=matched,
+        added_keys=added,
+        removed_keys=removed,
+        modified_keys=modified,
+        field_alignment_percent=pct,
+    )
+    return diffs, stats
+
+
+def build_key_level_diff_slice_for_judge(
+    vertical_field_diffs: Sequence[SchemaFieldDiffItem],
+    horizontal_field_diffs: Sequence[SchemaFieldDiffItem],
+    stats: SchemaFieldAlignmentStats,
+    *,
+    max_items: int = 80,
+) -> str:
+    """Build a compact pre-aligned Schema key-level diff slice for Agent 4/5 semantic verification."""
+    payload = {
+        "field_alignment_stats": stats.model_dump(mode="json"),
+        "vertical_vs_anchor_changed_keys": [
+            d.model_dump(mode="json") for d in vertical_field_diffs[:max_items]
+        ],
+        "horizontal_vs_prev_changed_keys": [
+            d.model_dump(mode="json") for d in horizontal_field_diffs[:max_items]
+        ],
+    }
+    return json.dumps(payload, indent=2, ensure_ascii=False)
+
+
+def compute_alignment_score(
+    v0_prd: PRDSpec,
+    vertical_diffs: Sequence[DiffItem],
+    *,
+    expected_semantic_pairs_count: int = 0,
+    field_stats: SchemaFieldAlignmentStats | None = None,
+) -> float:
+    """Compute quantitative alignment percentage (0..100%) using Schema keys & unresolved vertical diffs."""
+    if not vertical_diffs:
+        return 100.0
+    if field_stats is not None and field_stats.total_keys > 0:
+        base_ratio = field_stats.matched_keys / field_stats.total_keys
+        total_checks = max(field_stats.total_keys, field_stats.total_keys + max(0, expected_semantic_pairs_count))
+        penalty_ratio = max(0.0, (total_checks - len(vertical_diffs)) / total_checks)
+        score = min(base_ratio, penalty_ratio) * 100.0 if base_ratio < 1.0 else penalty_ratio * 100.0
+        return round(min(99.99, max(0.0, score)), 2)
+    prd_kinds, prd_mod_deps, prd_calls = _collect_prd_entity_maps(v0_prd)
+    total_deps = sum(len(v) for v in prd_mod_deps.values())
+    total_calls = sum(len(v) for v in prd_calls.values())
+    total_checks = max(1, len(prd_kinds) + total_deps + total_calls + max(0, expected_semantic_pairs_count))
+    penalties = len(vertical_diffs)
+    score = max(0.0, (total_checks - penalties) / total_checks) * 100.0
+    # Strictly < 100.0 whenever any vertical diff remains
+    return round(min(99.99, score), 2)
 
 
 def compute_evolution_work_order(

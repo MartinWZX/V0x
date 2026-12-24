@@ -12,11 +12,13 @@ from v0x.core.schemas import (
     AnnotationBatchOutput,
     ArtifactSubmissionResult,
     BuildManifest,
+    CANONICAL_PRD_TOP_KEYS,
     DispatchStatus,
     DocsSynthesisOutput,
     FinalAssemblyOutput,
     ModuleReverseOutput,
     ModuleSpec,
+    PRD_SCHEMA_VERSION,
     PRDPatchProposal,
     PRDSpec,
     PRDSynthesisOutput,
@@ -203,6 +205,23 @@ def validate_semantic_judgment_batch(
     return errors
 
 
+def validate_prd_against_canonical_schema(prd: PRDSpec) -> list[str]:
+    """Deterministically verify a PRDSpec matches the unified fixed PRD Schema contract."""
+    errors: list[str] = []
+    if prd.schema_version != PRD_SCHEMA_VERSION:
+        errors.append(
+            f"PRD_SCHEMA_VERSION_MISMATCH: expected {PRD_SCHEMA_VERSION!r}, got {prd.schema_version!r}"
+        )
+    dumped = prd.model_dump(mode="json")
+    missing_keys = [k for k in CANONICAL_PRD_TOP_KEYS if k not in dumped]
+    if missing_keys:
+        errors.append(f"PRD_SCHEMA_MISSING_TOP_KEYS: {missing_keys}")
+    extra_keys = sorted(set(dumped.keys()) - set(CANONICAL_PRD_TOP_KEYS))
+    if extra_keys:
+        errors.append(f"PRD_SCHEMA_UNEXPECTED_TOP_KEYS: {extra_keys}")
+    return errors
+
+
 class ProtocolBroker:
     """Single-transaction idempotent dispatch broker, single-writer guard, and schema validator."""
 
@@ -337,6 +356,7 @@ class ProtocolBroker:
                         errors.append(f"{code}: expected {expected_val!r}, got {actual_val!r}")
 
         elif isinstance(parsed, PRDSpec):
+            errors.extend(validate_prd_against_canonical_schema(parsed))
             if "expected_version_tag" in ctx and parsed.version_tag != ctx["expected_version_tag"]:
                 errors.append(
                     f"VERSION_TAG_MISMATCH: expected {ctx['expected_version_tag']!r}, got {parsed.version_tag!r}"
@@ -347,6 +367,7 @@ class ProtocolBroker:
                 )
 
         elif isinstance(parsed, ReviewOutput):
+            errors.extend(validate_prd_against_canonical_schema(parsed.decomposed_prd))
             if "expected_version_tag" in ctx and parsed.decomposed_prd.version_tag != ctx["expected_version_tag"]:
                 errors.append(
                     f"VERSION_TAG_MISMATCH: expected {ctx['expected_version_tag']!r}, got {parsed.decomposed_prd.version_tag!r}"

@@ -522,10 +522,59 @@ def _pyproject_deps_changed(merge_wt: Path, base_target_sha: str) -> bool:
     return _extract_pyproject_deps(base_proc.stdout) != _extract_pyproject_deps(cur_path.read_text(encoding="utf-8"))
 
 
+def sync_pure_dir_to_worktree(pure_dir: Path, wt_path: Path) -> None:
+    """Replace all non-.git contents of wt_path with the purified files from pure_dir."""
+    resolved_pure = Path(pure_dir).resolve(strict=False)
+    resolved_wt = Path(wt_path).resolve(strict=False)
+    for child in list(resolved_wt.iterdir()):
+        if child.name == ".git":
+            continue
+        if child.is_dir() and not child.is_symlink():
+            shutil.rmtree(child)
+        else:
+            child.unlink()
+    for dirpath, dirnames, filenames in os.walk(resolved_pure, followlinks=False):
+        dirnames[:] = sorted(d for d in dirnames if d != ".git")
+        cur = Path(dirpath)
+        for fname in sorted(filenames):
+            if fname == ".git":
+                continue
+            src = cur / fname
+            if src.is_symlink() or not src.is_file():
+                continue
+            rel = src.relative_to(resolved_pure)
+            dst = resolved_wt / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
+
+
+def compute_git_diff_between_commits(
+    wt_path: Path,
+    old_sha: str,
+    new_sha: str,
+) -> tuple[list[str], str]:
+    """Return (sorted_changed_relpaths, unified_diff_text) between two commits in wt_path."""
+    resolved_wt = Path(wt_path).resolve(strict=False)
+    names_p = _run_git(resolved_wt, ["diff", "--name-only", old_sha, new_sha])
+    changed: list[str] = []
+    if names_p.returncode == 0:
+        changed = sorted(
+            {
+                ln.strip().replace("\\", "/")
+                for ln in names_p.stdout.splitlines()
+                if ln.strip()
+            }
+        )
+    diff_p = _run_git(resolved_wt, ["diff", "-U3", old_sha, new_sha])
+    diff_text = diff_p.stdout if diff_p.returncode == 0 else ""
+    return changed, diff_text
+
+
 def _run_merge_regression_tests(
     merge_wt: Path,
     *,
     regression_test_command: Sequence[str] | None,
+    archived_tests_relpath: str | None = None,
 ) -> tuple[bool, str]:
     """Run regression tests inside linked merge worktree using external UV_PROJECT_ENVIRONMENT."""
     with tempfile.TemporaryDirectory(prefix="v0x-merge-reg-") as tmp_str:
@@ -584,6 +633,26 @@ def _run_merge_regression_tests(
             cmd = ["go", "test", "./..."]
         elif (merge_wt / "Cargo.toml").is_file():
             cmd = ["cargo", "test"]
+        elif archived_tests_relpath and (merge_wt / archived_tests_relpath).is_dir():
+            import sys as _sys
+
+            arch_dir = merge_wt / archived_tests_relpath
+            runner_script = arch_dir / "run_all.py"
+            if runner_script.is_file():
+                cmd = [_sys.executable, str(runner_script)]
+            else:
+                cmd = [
+                    _sys.executable,
+                    "-m",
+                    "pytest",
+                    "-q",
+                    "-o",
+                    "addopts=",
+                    "-o",
+                    f"cache_dir={pytest_cache}",
+                    archived_tests_relpath,
+                ]
+                used_default_pytest = True
         else:
             return True, ""
 
@@ -618,6 +687,7 @@ def release_merge_to_target(
     commit_message: str,
     run_regression_tests: bool = True,
     regression_test_command: Sequence[str] | None = None,
+    archived_tests_relpath: str | None = None,
 ) -> ReleaseMergeResult:
     """Atomically integrate final release into target_branch via OS lock and three-set algebra.
 
@@ -684,6 +754,7 @@ def release_merge_to_target(
                 ok, fail_log = _run_merge_regression_tests(
                     handle.path,
                     regression_test_command=regression_test_command,
+                    archived_tests_relpath=archived_tests_relpath,
                 )
                 if not ok:
                     return ReleaseMergeResult(

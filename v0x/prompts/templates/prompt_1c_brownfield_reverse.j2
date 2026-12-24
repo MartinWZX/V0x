@@ -7,7 +7,7 @@
 3. `modules` 仅收录 AST 摘要分配给当前任务的可执行业务源码模块（`map_module` 必须精确覆盖分配模块集，零遗漏、零重复、零越界；不含空 `__init__.py` 包标记；运行期 `required_static_assets` 将由系统依据 pure 文件系统确定性覆写）；必须 100% 覆盖 AST 摘要提供的全部规范 entity_id、精确规范小写 language 与签名，`dependencies`/`calls` 仅填写全库 AST 摘要（`direct_static_edges`）中存在的仓库内部合法 entity_id。
 4. 若业务函数为空桩、返回常量或未接入主链，必须如实标注；不要凭空编造 negative_boundaries（可留空列表）。
 5. 严禁修改任何仓库文件，严禁输出任何本机绝对路径或隐私数据。
-6. 根据 `{{ reverse_mode }}`，仅输出严格匹配预期 JSON Schema 的纯 JSON。
+6. 所有输出必须严格遵循统一固定 PRD Schema（预定义层级与字段键名，不得增删顶层键或自由改写结构）；根据 `{{ reverse_mode }}`，仅输出严格匹配预期 JSON Schema 的纯 JSON。
 
 [USER]
 逆向模式：{{ reverse_mode }} | 分片 ID：{{ chunk_id }} | 期望模式：{{ expected_source_mode }} | 探测语言：{{ target_languages }}

@@ -566,6 +566,7 @@
         <div class="kpi"><span id="k-ready-lbl" class="kpi-k">PRD v0</span><span id="k-ready-val" class="kpi-v">-</span></div>
         <div class="kpi"><span id="k-round-lbl" class="kpi-k">Round</span><span id="k-round-val" class="kpi-v">-</span></div>
         <div class="kpi"><span id="k-rank-lbl" class="kpi-k">Stage</span><span id="k-rank-val" class="kpi-v">-</span></div>
+        <div class="kpi"><span id="k-align-lbl" class="kpi-k">Align / θ</span><span id="k-align-val" class="kpi-v accent">-</span></div>
         <div class="kpi"><span id="k-cache-lbl" class="kpi-k">Cache Hit</span><span id="k-cache-val" class="kpi-v ok">-</span></div>
       </div>
       <div class="bar-wrap">
@@ -604,6 +605,13 @@
           <span id="l2-count" class="badge-sm">0</span>
         </div>
         <div id="l2-list" class="iter-list"></div>
+      </div>
+      <div>
+        <div class="side-group-title">
+          <span id="freeze-title">Module Freeze Status</span>
+          <span id="freeze-count" class="badge-sm">0</span>
+        </div>
+        <div id="freeze-list" class="iter-list"></div>
       </div>
     </aside>
 
@@ -695,10 +703,16 @@
           kReady: "PRD v0",
           kRound: "Round",
           kRank: "Stage",
+          kAlign: "Align / θ",
           kCache: "Cache Hit",
           goalTitle: "Goal / Request",
           l1Title: "Layer 1 · PRD Refinement",
           l2Title: "Layer 2 · Code Convergence",
+          freezeTitle: "Module Freeze Status",
+          frozenLabel: "FROZEN",
+          activeLabel: "ACTIVE",
+          recommendedLabel: "Recommended",
+          noModulesYet: "No module stability records yet.",
           tabSplit: "Split (Mindmap + Diff)",
           tabMindmap: "Mindmap",
           tabDiff: "Dual-Diff",
@@ -782,6 +796,12 @@
           goalTitle: "当前目标 / 需求",
           l1Title: "第一层 · PRD 需求精炼",
           l2Title: "第二层 · 代码自主收敛",
+          kAlign: "对齐度 / θ",
+          freezeTitle: "模块冻结状态",
+          frozenLabel: "已冻结",
+          activeLabel: "迭代中",
+          recommendedLabel: "推荐",
+          noModulesYet: "暂无模块冻结记录。",
           tabSplit: "分屏（脑图 + Diff）",
           tabMindmap: "架构脑图",
           tabDiff: "双栏 Diff",
@@ -929,10 +949,12 @@
         document.getElementById("k-ready-lbl").textContent = t("kReady");
         document.getElementById("k-round-lbl").textContent = t("kRound");
         document.getElementById("k-rank-lbl").textContent = t("kRank");
+        document.getElementById("k-align-lbl").textContent = t("kAlign");
         document.getElementById("k-cache-lbl").textContent = t("kCache");
         document.getElementById("goal-title").textContent = t("goalTitle");
         document.getElementById("l1-title").textContent = t("l1Title");
         document.getElementById("l2-title").textContent = t("l2Title");
+        document.getElementById("freeze-title").textContent = t("freezeTitle");
         document.getElementById("tab-split").textContent = t("tabSplit");
         document.getElementById("tab-mindmap").textContent = t("tabMindmap");
         document.getElementById("tab-diff").textContent = t("tabDiff");
@@ -1304,6 +1326,7 @@
           document.getElementById("k-ready-val").textContent = "-";
           document.getElementById("k-round-val").textContent = "-";
           document.getElementById("k-rank-val").textContent = "-";
+          document.getElementById("k-align-val").textContent = "-";
           document.getElementById("k-cache-val").textContent = "-";
           document.getElementById("progress-fill").style.width = "0%";
           document.getElementById("progress-pct").textContent = "0%";
@@ -1311,6 +1334,8 @@
           banner.classList.remove("visible");
           renderIterList("l1-list", "l1-count", []);
           renderIterList("l2-list", "l2-count", []);
+          document.getElementById("freeze-count").textContent = "0";
+          document.getElementById("freeze-list").textContent = "";
           renderViewer(null, null);
           return;
         }
@@ -1322,6 +1347,15 @@
           : String(sess.readiness_score) + "/100";
         document.getElementById("k-round-val").textContent = "v" + String(sess.round_num);
         document.getElementById("k-rank-val").textContent = String(sess.stage_rank) + "/7";
+        const thetaVal = (sess.hyperparams && sess.hyperparams.alignment_threshold !== undefined)
+          ? Number(sess.hyperparams.alignment_threshold)
+          : 98;
+        const fs = sess.field_alignment_stats;
+        const keySuffix = fs && fs.total_keys !== undefined
+          ? " (" + String(fs.matched_keys) + "/" + String(fs.total_keys) + " keys)"
+          : "";
+        document.getElementById("k-align-val").textContent =
+          Number(sess.alignment_score || 0).toFixed(1) + "% / " + thetaVal.toFixed(0) + "%" + keySuffix;
         document.getElementById("k-cache-val").textContent = (Number(sess.cache_hit_ratio || 0) * 100).toFixed(1) + "%";
         document.getElementById("progress-fill").style.width = String(sess.progress_percent || 0) + "%";
         document.getElementById("progress-pct").textContent = String(sess.progress_percent || 0) + "%";
@@ -1338,7 +1372,10 @@
               const opts = Array.isArray(q.suggested_options) && q.suggested_options.length
                 ? " [" + q.suggested_options.join(" | ") + "]"
                 : "";
-              li.textContent = "[" + q.question_id + "] (" + q.category + ") " + q.question + opts;
+              const recTxt = q.recommended_option
+                ? " (" + t("recommendedLabel") + ": " + String(q.recommended_option) + ")"
+                : "";
+              li.textContent = "[" + q.question_id + "] (" + q.category + ") " + q.question + opts + recTxt;
               blindList.appendChild(li);
             }
           } else {
@@ -1357,6 +1394,38 @@
         const selIter = findSelectedIter(sess);
         renderIterList("l1-list", "l1-count", sess.layer1_iterations || []);
         renderIterList("l2-list", "l2-count", sess.layer2_iterations || []);
+        const freezeEl = document.getElementById("freeze-list");
+        const freezeMods = Array.isArray(sess.module_freeze_status) ? sess.module_freeze_status : [];
+        const frozenCount = Array.isArray(sess.frozen_module_ids) ? sess.frozen_module_ids.length : 0;
+        const freezeReq = (sess.hyperparams && sess.hyperparams.freeze_consecutive_rounds) || 2;
+        document.getElementById("freeze-count").textContent = String(frozenCount) + "/" + String(freezeMods.length);
+        freezeEl.textContent = "";
+        if (freezeMods.length === 0) {
+          const em = document.createElement("div");
+          em.style.fontSize = "12px";
+          em.style.color = "var(--muted)";
+          em.textContent = t("noModulesYet");
+          freezeEl.appendChild(em);
+        } else {
+          for (const fm of freezeMods) {
+            const card = document.createElement("div");
+            card.className = "iter-card";
+            const top = document.createElement("div");
+            top.className = "iter-top";
+            const lbl = document.createElement("span");
+            lbl.className = "iter-label";
+            lbl.textContent = String(fm.module_id || "");
+            const badge = document.createElement("span");
+            badge.className = "badge-sm" + (fm.is_frozen ? " ok" : " warn");
+            badge.textContent = fm.is_frozen
+              ? t("frozenLabel")
+              : t("activeLabel") + " " + String(fm.consecutive_unchanged_passed_rounds || 0) + "/" + String(freezeReq);
+            top.appendChild(lbl);
+            top.appendChild(badge);
+            card.appendChild(top);
+            freezeEl.appendChild(card);
+          }
+        }
         renderViewer(sess, selIter);
       }
 

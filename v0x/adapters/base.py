@@ -83,6 +83,7 @@ class ExtractedEntity:
     referenced_owner_fields: list[str] = field(default_factory=list)
     called_symbols: list[str] = field(default_factory=list)
     ref_types: list[str] = field(default_factory=list)
+    local_variables: list[tuple[str, int]] = field(default_factory=list)
 
 
 @dataclass

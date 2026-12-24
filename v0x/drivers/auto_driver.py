@@ -10,6 +10,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from typing import Any, Callable, Sequence
 import urllib.error
 import urllib.request
@@ -22,6 +23,7 @@ from v0x.core.schemas import (
     FunctionSpec,
     MindmapNodeMeta,
     MockInspectionResult,
+    ModuleReverseOutput,
     ModuleSpec,
     PRDSpec,
     PatchCommitReport,
@@ -340,21 +342,81 @@ class OpenAICompatHTTPDriver(BaseSubAgentDriver):
 
 
 class LocalCLIDriver(BaseSubAgentDriver):
-    """Shell-free subprocess driver invoking locally logged-in `claude` or `codex` CLI."""
+    """Shell-free stateless subprocess driver invoking `claude` or `codex` CLI with hard cwd/env isolation."""
+
+    _BLACKBOX_ROLES: frozenset[SubAgentRole] = frozenset(
+        {
+            SubAgentRole.AGENT_1A_DECOMPOSER,
+            SubAgentRole.AGENT_1B_DISTILLER,
+            SubAgentRole.AGENT_5_SEMANTIC_JUDGE,
+        }
+    )
+    _PURE_READ_ROLES: frozenset[SubAgentRole] = frozenset(
+        {
+            SubAgentRole.AGENT_1C_BROWNFIELD_REVERSE,
+            SubAgentRole.AGENT_4_PURE_CODE_REVERSE,
+            SubAgentRole.AGENT_3_TIERED_TESTER,
+        }
+    )
 
     def __init__(self, cli_kind: str = "claude", *, timeout_sec: int = 180) -> None:
         self.cli_kind = cli_kind
         self.driver_name = f"{cli_kind}-cli"
         self.timeout_sec = timeout_sec
 
-    def _invoke_cli(self, prompt: str, *, project_root: Path) -> str:
+    def _resolve_jailed_cwd(
+        self,
+        packet: SubAgentDispatchPacket,
+        project_root: Path,
+    ) -> tuple[Path, Path | None]:
+        """Physically lock subprocess cwd to the minimal authorized directory (never dirty project_root)."""
+        is_blackbox_l5 = (
+            packet.agent_role == SubAgentRole.AGENT_3_TIERED_TESTER
+            and (
+                packet.test_window == "5C_BLACKBOX_E2E"
+                or "T5_PROJECT_E2E" in packet.system_prompt
+            )
+        )
+        if packet.agent_role in self._BLACKBOX_ROLES or is_blackbox_l5:
+            tmp_dir = Path(tempfile.mkdtemp(prefix="v0x-cli-jail-")).resolve(strict=False)
+            return tmp_dir, tmp_dir
+
+        ws_rel = packet.execution_workspace_relpath.replace("\\", "/")
+        candidate = (project_root.resolve(strict=False) / ws_rel).resolve(strict=False)
+        if packet.agent_role in self._PURE_READ_ROLES:
+            if "/pure/" in f"/{ws_rel}" and candidate.is_dir():
+                return candidate, None
+            tmp_dir = Path(tempfile.mkdtemp(prefix="v0x-cli-jail-")).resolve(strict=False)
+            return tmp_dir, tmp_dir
+
+        # Write roles (Agent 2, 6, 7): strictly lock cwd to isolated worktree directory
+        candidate.mkdir(parents=True, exist_ok=True)
+        return candidate, None
+
+    def _build_isolated_env(self, cwd: Path) -> dict[str, str]:
+        env = os.environ.copy()
+        env["GIT_CEILING_DIRECTORIES"] = str(cwd.parent)
+        env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1"
+        env["CODEX_DISABLE_PROJECT_DOC"] = "1"
+        return env
+
+    def _invoke_cli(self, prompt: str, *, project_root: Path | None = None, cwd: Path | None = None) -> str:
         exe = shutil.which(self.cli_kind)
         if not exe:
             raise DriverError("LOCAL_CLI_NOT_FOUND", f"Local CLI binary {self.cli_kind!r} not found in PATH.")
-        cmd = [exe, "-p", prompt] if self.cli_kind == "claude" else [exe, "exec", prompt]
+        locked_cwd = (cwd or project_root or Path.cwd()).resolve(strict=False)
+        env = self._build_isolated_env(locked_cwd)
+        if self.cli_kind == "claude":
+            cmd = [exe, "-p", "--no-session-persistence", "--setting-sources", "", prompt]
+            fallback_cmd = [exe, "-p", prompt]
+        else:
+            cmd = [exe, "exec", "--ephemeral", "--skip-git-repo-check", prompt]
+            fallback_cmd = [exe, "exec", prompt]
+
         proc = subprocess.run(
             cmd,
-            cwd=str(project_root),
+            cwd=str(locked_cwd),
+            env=env,
             shell=False,
             capture_output=True,
             encoding="utf-8",
@@ -362,6 +424,21 @@ class LocalCLIDriver(BaseSubAgentDriver):
             timeout=self.timeout_sec,
             check=False,
         )
+        stderr_lower = (proc.stderr or "").lower()
+        if proc.returncode != 0 and any(
+            tok in stderr_lower for tok in ("unknown option", "unrecognized", "unexpected argument")
+        ):
+            proc = subprocess.run(
+                fallback_cmd,
+                cwd=str(locked_cwd),
+                env=env,
+                shell=False,
+                capture_output=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=self.timeout_sec,
+                check=False,
+            )
         out = _strip_code_fences(proc.stdout)
         if proc.returncode != 0 and not out.strip():
             raise DriverError(
@@ -384,74 +461,79 @@ class LocalCLIDriver(BaseSubAgentDriver):
             else ""
         )
         transcript = f"{packet.system_prompt}{envelope_note}\n\n{packet.user_prompt}{retry_note}"
-        raw_content = self._invoke_cli(transcript, project_root=project_root)
+        jailed_cwd, cleanup_dir = self._resolve_jailed_cwd(packet, project_root)
+        try:
+            raw_content = self._invoke_cli(transcript, cwd=jailed_cwd)
 
-        for _turn in range(_MAX_SANDBOX_TURNS + 1):
-            try:
-                obj = json.loads(raw_content)
-            except json.JSONDecodeError:
-                return raw_content
-
-            if not isinstance(obj, dict):
-                return raw_content
-
-            if packet.write_mode != "read_only" and (
-                isinstance(obj.get("file_writes"), dict) or isinstance(obj.get("file_deletes"), list)
-            ):
-                file_writes = (
-                    {str(k): str(v) for k, v in obj["file_writes"].items()}
-                    if isinstance(obj.get("file_writes"), dict)
-                    else {}
-                )
-                file_deletes = (
-                    [str(p) for p in obj["file_deletes"]]
-                    if isinstance(obj.get("file_deletes"), list)
-                    else []
-                )
-                _apply_jailed_file_ops(
-                    project_root,
-                    packet.execution_workspace_relpath,
-                    file_writes,
-                    file_deletes,
-                )
-                if "artifact" in obj:
-                    return json.dumps(obj["artifact"], ensure_ascii=False)
-                return raw_content
-
-            if (
-                packet.agent_role == SubAgentRole.AGENT_3_TIERED_TESTER
-                and isinstance(obj.get("sandbox_command"), str)
-                and _turn < _MAX_SANDBOX_TURNS
-            ):
+            for _turn in range(_MAX_SANDBOX_TURNS + 1):
                 try:
-                    rcpt = run_sandbox_fn(
-                        session_id=packet.session_id,
-                        dispatch_id=packet.dispatch_id,
-                        command=obj["sandbox_command"],
-                        ephemeral_test_files=obj.get("ephemeral_test_files"),
-                        build_command=obj.get("build_command"),
+                    obj = json.loads(raw_content)
+                except json.JSONDecodeError:
+                    return raw_content
+
+                if not isinstance(obj, dict):
+                    return raw_content
+
+                if packet.write_mode != "read_only" and (
+                    isinstance(obj.get("file_writes"), dict) or isinstance(obj.get("file_deletes"), list)
+                ):
+                    file_writes = (
+                        {str(k): str(v) for k, v in obj["file_writes"].items()}
+                        if isinstance(obj.get("file_writes"), dict)
+                        else {}
                     )
-                    feedback = (
-                        "SandboxExecutionReceipt:\n"
-                        + rcpt.model_dump_json(indent=2)
-                        + "\nRun another sandbox command if needed, or output the final TierTestReport pure JSON."
+                    file_deletes = (
+                        [str(p) for p in obj["file_deletes"]]
+                        if isinstance(obj.get("file_deletes"), list)
+                        else []
                     )
-                except SandboxError as exc:
-                    feedback = (
-                        "sandbox_error:\n"
-                        + json.dumps(
-                            {"sandbox_error": {"code": exc.code, "message": exc.message}},
-                            ensure_ascii=False,
+                    _apply_jailed_file_ops(
+                        project_root,
+                        packet.execution_workspace_relpath,
+                        file_writes,
+                        file_deletes,
+                    )
+                    if "artifact" in obj:
+                        return json.dumps(obj["artifact"], ensure_ascii=False)
+                    return raw_content
+
+                if (
+                    packet.agent_role == SubAgentRole.AGENT_3_TIERED_TESTER
+                    and isinstance(obj.get("sandbox_command"), str)
+                    and _turn < _MAX_SANDBOX_TURNS
+                ):
+                    try:
+                        rcpt = run_sandbox_fn(
+                            session_id=packet.session_id,
+                            dispatch_id=packet.dispatch_id,
+                            command=obj["sandbox_command"],
+                            ephemeral_test_files=obj.get("ephemeral_test_files"),
+                            build_command=obj.get("build_command"),
                         )
-                        + "\nFix the command and retry, or output the final TierTestReport pure JSON."
-                    )
-                transcript = f"{transcript}\n\n[ASSISTANT]\n{raw_content}\n\n[USER]\n{feedback}"
-                raw_content = self._invoke_cli(transcript, project_root=project_root)
-                continue
+                        feedback = (
+                            "SandboxExecutionReceipt:\n"
+                            + rcpt.model_dump_json(indent=2)
+                            + "\nRun another sandbox command if needed, or output the final TierTestReport pure JSON."
+                        )
+                    except SandboxError as exc:
+                        feedback = (
+                            "sandbox_error:\n"
+                            + json.dumps(
+                                {"sandbox_error": {"code": exc.code, "message": exc.message}},
+                                ensure_ascii=False,
+                            )
+                            + "\nFix the command and retry, or output the final TierTestReport pure JSON."
+                        )
+                    transcript = f"{transcript}\n\n[ASSISTANT]\n{raw_content}\n\n[USER]\n{feedback}"
+                    raw_content = self._invoke_cli(transcript, cwd=jailed_cwd)
+                    continue
+
+                return raw_content
 
             return raw_content
-
-        return raw_content
+        finally:
+            if cleanup_dir is not None and cleanup_dir.exists():
+                shutil.rmtree(cleanup_dir, ignore_errors=True)
 
 
 class DeterministicMockDriver(BaseSubAgentDriver):
@@ -609,6 +691,7 @@ class DeterministicMockDriver(BaseSubAgentDriver):
                         question="Should negative integers be supported?",
                         why_it_matters="Defines input range contract",
                         suggested_options=["Yes, support all ints", "Non-negative only"],
+                        recommended_option="Yes, support all ints",
                     )
                 ]
             else:
@@ -733,6 +816,12 @@ class DeterministicMockDriver(BaseSubAgentDriver):
                 source_mode="reverse_engineered",
                 neg=[],
             )
+            if packet.expected_schema_name == "ModuleReverseOutput":
+                chunk_id = self._extract_meta_line(packet.user_prompt, "分片 ID") or "incremental-0"
+                return ModuleReverseOutput(
+                    chunk_id=chunk_id,
+                    modules=prd.modules,
+                ).model_dump_json()
             return prd.model_dump_json()
 
         if role == SubAgentRole.AGENT_5_SEMANTIC_JUDGE:
@@ -797,9 +886,29 @@ class DeterministicMockDriver(BaseSubAgentDriver):
                 "# API Documentation\n\n" + "All public modules and functions verified through tiered sandbox testing. " * 3 + "\n",
                 encoding="utf-8",
             )
+            extra_docs: list[str] = []
+            docs_dir = ws_dir / "docs"
+            docs_dir.mkdir(parents=True, exist_ok=True)
+            (docs_dir / "ARCHITECTURE.md").write_text(
+                "# Architecture\n\n" + "Layered modular design hydrated strictly from frozen verified pure code. " * 2 + "\n",
+                encoding="utf-8",
+            )
+            extra_docs.append("docs/ARCHITECTURE.md")
+            (docs_dir / "DEPLOYMENT.md").write_text(
+                "# Deployment\n\n" + "Install dependencies and execute entrypoints in an isolated environment. " * 2 + "\n",
+                encoding="utf-8",
+            )
+            extra_docs.append("docs/DEPLOYMENT.md")
+            if not (ws_dir / "CHANGELOG.md").exists():
+                (ws_dir / "CHANGELOG.md").write_text(
+                    "# Changelog\n\n## Unreleased\n- Converged and verified initial release via V0x.\n",
+                    encoding="utf-8",
+                )
+                extra_docs.append("CHANGELOG.md")
             return FinalAssemblyOutput(
                 workspace_relpath=packet.execution_workspace_relpath,
                 annotated_file_relpaths=annotated,
+                extra_doc_relpaths=extra_docs,
                 mindmap_nodes=nodes,
             ).model_dump_json()
 

@@ -33,6 +33,10 @@ class V0xMCPBackend(Protocol):
         mode: str = "auto",
         raw_goal_or_change_request: str | None = None,
         target_languages: list[str] | None = None,
+        alignment_threshold: float | None = None,
+        max_rounds: int | None = None,
+        stagnation_limit: int | None = None,
+        freeze_consecutive_rounds: int | None = None,
     ) -> ArtifactSubmissionResult: ...
 
     def session_status(
@@ -100,6 +104,10 @@ class _DefaultLedgerBackend:
         mode: str = "auto",
         raw_goal_or_change_request: str | None = None,
         target_languages: list[str] | None = None,
+        alignment_threshold: float | None = None,
+        max_rounds: int | None = None,
+        stagnation_limit: int | None = None,
+        freeze_consecutive_rounds: int | None = None,
     ) -> ArtifactSubmissionResult:
         sm = self._get_state_machine(project_root)
         if sm is None:
@@ -108,6 +116,10 @@ class _DefaultLedgerBackend:
             mode=mode,
             raw_goal_or_change_request=raw_goal_or_change_request,
             target_languages=target_languages,
+            alignment_threshold=alignment_threshold,
+            max_rounds=max_rounds,
+            stagnation_limit=stagnation_limit,
+            freeze_consecutive_rounds=freeze_consecutive_rounds,
         )
 
     def session_status(
@@ -219,6 +231,10 @@ def create_mcp_server(backend: V0xMCPBackend | None = None) -> Any:
         raw_goal_or_change_request: Optional[str] = None,
         mode: str = "auto",
         target_languages: Optional[list[str]] = None,
+        alignment_threshold: Optional[float] = None,
+        max_rounds: Optional[int] = None,
+        stagnation_limit: Optional[int] = None,
+        freeze_consecutive_rounds: Optional[int] = None,
         project_root: Optional[str] = None,
     ) -> dict[str, Any]:
         """Initialize a V0x convergence session (Mode 1: prompt -> greenfield 0->1; Mode 2: no prompt -> brownfield reverse-engineer to v0)."""
@@ -228,6 +244,10 @@ def create_mcp_server(backend: V0xMCPBackend | None = None) -> Any:
                 mode=mode,
                 raw_goal_or_change_request=raw_goal_or_change_request,
                 target_languages=target_languages,
+                alignment_threshold=alignment_threshold,
+                max_rounds=max_rounds,
+                stagnation_limit=stagnation_limit,
+                freeze_consecutive_rounds=freeze_consecutive_rounds,
             )
             return res.model_dump(mode="json")
 

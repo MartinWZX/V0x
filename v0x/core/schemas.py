@@ -13,6 +13,24 @@ from pydantic import BaseModel, Field, model_validator
 
 ExecutionMode = Literal["greenfield", "brownfield", "self_bootstrap"]
 
+DEFAULT_ALIGNMENT_THRESHOLD: float = 98.0
+DEFAULT_FREEZE_CONSECUTIVE_ROUNDS: int = 2
+DEFAULT_ARCHIVE_TESTS_DIR: str = "tests_v0x"
+PRD_SCHEMA_VERSION: str = "1.0"
+CANONICAL_PRD_TOP_KEYS: tuple[str, ...] = (
+    "schema_version",
+    "version_tag",
+    "source_mode",
+    "project_name",
+    "target_languages",
+    "business_goal",
+    "boundaries",
+    "modules",
+    "required_static_assets",
+    "cross_module_flows",
+    "e2e_acceptance_scenarios",
+)
+
 
 def _is_windows_drive_path(s: str) -> bool:
     """Detect a Windows drive-letter path without misclassifying single-char SCP usernames."""
@@ -356,6 +374,11 @@ def canonical_prd_sha256(prd: PRDSpec) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
+def get_canonical_prd_json_schema() -> dict[str, Any]:
+    """Return the single unified JSON Schema shared by PRD v0x and all reverse-engineered PRD vn."""
+    return PRDSpec.model_json_schema()
+
+
 # ==========================================
 # 2. Skill / MCP Protocol Dispatch, Idempotency & Status Recovery
 # ==========================================
@@ -373,6 +396,32 @@ class SubAgentRole(str, Enum):
     AGENT_7_FINAL_ASSEMBLER = "AGENT_7_FINAL_ASSEMBLER"
 
 
+class SessionHyperparams(BaseModel):
+    """Configurable session hyperparameters (PRD §2.2)."""
+
+    alignment_threshold: float = Field(DEFAULT_ALIGNMENT_THRESHOLD, ge=0.0, le=100.0)
+    max_rounds: int = Field(6, ge=1, le=50)
+    stagnation_limit: int = Field(2, ge=1, le=20)
+    max_retries: int = Field(3, ge=1, le=10)
+    freeze_consecutive_rounds: int = Field(DEFAULT_FREEZE_CONSECUTIVE_ROUNDS, ge=1, le=10)
+    archive_tests_dir: str = Field(DEFAULT_ARCHIVE_TESTS_DIR)
+
+    @model_validator(mode="after")
+    def validate_archive_dir(self) -> "SessionHyperparams":
+        _assert_safe_relpath(self.archive_tests_dir, "测试归档目录")
+        return self
+
+
+class ModuleFreezeRecord(BaseModel):
+    """Per-module stability and freeze tracking across consecutive rounds."""
+
+    module_id: str
+    is_frozen: bool = False
+    consecutive_unchanged_passed_rounds: int = Field(0, ge=0)
+    frozen_at_round: Optional[int] = None
+    last_ast_hash: str = ""
+
+
 class SubAgentDispatchPacket(BaseModel):
     dispatch_id: str
     batch_id: str = Field(..., description="并发批次号，用于原子汇聚同批次多个只读子智能体结果")
@@ -380,6 +429,7 @@ class SubAgentDispatchPacket(BaseModel):
     round_num: int = Field(..., ge=0)
     agent_role: SubAgentRole
     requires_clean_subagent: Literal[True] = True
+    test_window: Optional[Literal["5A_UNIT_TYPE", "5B_MODULE_FLOW", "5C_BLACKBOX_E2E"]] = None
     execution_workspace_relpath: str = Field(
         ...,
         description="限定操作的 worktree 相对路径；无代码 worktree 的纯只读推理任务包统一填写 .v0x/sessions/<sid>",
@@ -432,6 +482,9 @@ class SessionStatusSummary(BaseModel):
     latest_visual_report_relpath: Optional[str] = None
     requires_human_decision: bool = False
     recent_session_ids: list[str] = Field(default_factory=list)
+    alignment_threshold: float = DEFAULT_ALIGNMENT_THRESHOLD
+    frozen_module_ids: list[str] = Field(default_factory=list)
+    pure_baseline_worktree_relpath: Optional[str] = None
 
 
 class HookExecutionResult(BaseModel):
@@ -509,6 +562,7 @@ class ClarifyingQuestion(BaseModel):
     question: str
     why_it_matters: str
     suggested_options: list[str] = Field(default_factory=list)
+    recommended_option: Optional[str] = Field(None, description="本轮反问唯一推荐建议")
 
 
 V0_REQUIRED_READINESS_SCORE: int = 100
@@ -875,6 +929,31 @@ class SemanticJudgmentBatch(BaseModel):
         return self
 
 
+class SchemaFieldDiffItem(BaseModel):
+    """Single canonical PRD Schema key-level diff entry."""
+
+    schema_key: str
+    module_id: Optional[str] = None
+    entity_id: str
+    field_name: str
+    change_kind: Literal["ADDED", "REMOVED", "MODIFIED", "MATCHED"]
+    verdict: SemanticVerdict
+    base_value: str
+    current_value: str
+    requires_semantic_check: bool = False
+
+
+class SchemaFieldAlignmentStats(BaseModel):
+    """Deterministic key-level alignment summary computed across unified PRD Schema."""
+
+    total_keys: int = Field(0, ge=0)
+    matched_keys: int = Field(0, ge=0)
+    added_keys: int = Field(0, ge=0)
+    removed_keys: int = Field(0, ge=0)
+    modified_keys: int = Field(0, ge=0)
+    field_alignment_percent: float = Field(0.0, ge=0.0, le=100.0)
+
+
 class DiffItem(BaseModel):
     diff_id: str
     entity_id: str
@@ -891,6 +970,7 @@ class DiffItem(BaseModel):
     expected_spec: str
     actual_spec: str
     rationale: str
+    schema_key: Optional[str] = None
 
 
 class DualDiffReport(BaseModel):
@@ -910,11 +990,26 @@ class DualDiffReport(BaseModel):
     progress_fingerprint: str
     is_converged: bool
     stagnation_detected: bool = False
+    alignment_score: float = Field(0.0, ge=0.0, le=100.0)
+    alignment_threshold: float = Field(100.0, ge=0.0, le=100.0)
+    adjacent_steady_state: bool = False
+    frozen_entity_ids: list[str] = Field(default_factory=list)
+    frozen_module_ids: list[str] = Field(default_factory=list)
+    vertical_field_diffs: list[SchemaFieldDiffItem] = Field(default_factory=list)
+    horizontal_field_diffs: list[SchemaFieldDiffItem] = Field(default_factory=list)
+    field_alignment_stats: Optional[SchemaFieldAlignmentStats] = None
 
     @model_validator(mode="after")
     def validate_convergence_consistency(self) -> "DualDiffReport":
-        if self.is_converged and (self.fast_fail_triggered or self.failed_entity_ids or self.vertical_diff_vs_anchor):
-            raise ValueError("DualDiffReport 逻辑矛盾：存在快败、失败实体或纵向未解差异时严禁标记 is_converged=True")
+        if self.is_converged:
+            if self.fast_fail_triggered or self.failed_entity_ids:
+                raise ValueError("DualDiffReport 逻辑矛盾：存在快败或失败实体时严禁标记 is_converged=True")
+            if self.alignment_threshold >= 100.0 and self.vertical_diff_vs_anchor:
+                raise ValueError("DualDiffReport 逻辑矛盾：存在快败、失败实体或纵向未解差异时严禁标记 is_converged=True")
+            if self.alignment_threshold < 100.0 and self.alignment_score < self.alignment_threshold:
+                raise ValueError(
+                    f"DualDiffReport 逻辑矛盾：alignment_score ({self.alignment_score}) < alignment_threshold ({self.alignment_threshold}) 时严禁标记 is_converged=True"
+                )
         if self.phase == "post_v0_convergence" and self.is_converged and self.stage_rank != 7:
             raise ValueError("post_v0_convergence 态 is_converged=True 必须满足 stage_rank == 7")
         return self
@@ -930,6 +1025,7 @@ class PatchWorkOrder(BaseModel):
     failed_test_reports: list[TierTestReport]
     vertical_diffs: list[DiffItem]
     action_items: list[str]
+    field_diffs: list[SchemaFieldDiffItem] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def validate_worktree_and_permissions(self) -> "PatchWorkOrder":
@@ -985,7 +1081,15 @@ class PatchCommitReport(BaseModel):
 class MindmapNodeMeta(BaseModel):
     entity_id: str
     parent_entity_id: Optional[str] = None
-    node_kind: Literal["project", "submodule", "module", "type_container", "function", "variable"]
+    node_kind: Literal[
+        "project",
+        "submodule",
+        "module",
+        "type_container",
+        "function",
+        "variable",
+        "local_variable",
+    ]
     label: str
     language: Optional[str] = None
     file_relpath: Optional[str] = None
@@ -993,6 +1097,7 @@ class MindmapNodeMeta(BaseModel):
     end_line: Optional[int] = Field(None, ge=1)
     responsibility_summary: str
     downstream_entity_ids: list[str] = Field(default_factory=list)
+    schema_key: Optional[str] = None
 
     @model_validator(mode="after")
     def validate_optional_line_range(self) -> "MindmapNodeMeta":
@@ -1025,11 +1130,16 @@ class DocsSynthesisOutput(BaseModel):
     workspace_relpath: str
     readme_relpath: Literal["README.md"] = "README.md"
     api_docs_relpath: Literal["API_DOCS.md"] = "API_DOCS.md"
+    extra_doc_relpaths: list[str] = Field(default_factory=list)
     project_node_summary: str
 
     @model_validator(mode="after")
     def validate_workspace(self) -> "DocsSynthesisOutput":
         _assert_safe_relpath(self.workspace_relpath, "工作区")
+        if len(self.extra_doc_relpaths) != len(set(self.extra_doc_relpaths)):
+            raise ValueError("DocsSynthesisOutput.extra_doc_relpaths 包含重复路径")
+        for fp in self.extra_doc_relpaths:
+            _assert_safe_relpath(fp, "附加文档")
         return self
 
 
@@ -1038,6 +1148,7 @@ class FinalAssemblyOutput(BaseModel):
     annotated_file_relpaths: list[str] = Field(..., min_length=1)
     readme_relpath: Literal["README.md"] = "README.md"
     api_docs_relpath: Literal["API_DOCS.md"] = "API_DOCS.md"
+    extra_doc_relpaths: list[str] = Field(default_factory=list)
     mindmap_nodes: list[MindmapNodeMeta] = Field(..., min_length=1)
 
     @model_validator(mode="after")
@@ -1047,6 +1158,10 @@ class FinalAssemblyOutput(BaseModel):
             raise ValueError("FinalAssemblyOutput.annotated_file_relpaths 包含重复路径")
         for fp in self.annotated_file_relpaths:
             _assert_safe_relpath(fp, "注释源码")
+        if len(self.extra_doc_relpaths) != len(set(self.extra_doc_relpaths)):
+            raise ValueError("FinalAssemblyOutput.extra_doc_relpaths 包含重复路径")
+        for fp in self.extra_doc_relpaths:
+            _assert_safe_relpath(fp, "附加文档")
         return self
 
 
@@ -1178,6 +1293,9 @@ class AutopilotSummary(BaseModel):
     visual_report_relpath: Optional[str] = None
     mindmap_relpath: Optional[str] = None
     notes: list[str] = Field(default_factory=list)
+    alignment_threshold: float = DEFAULT_ALIGNMENT_THRESHOLD
+    alignment_score: Optional[float] = None
+    archived_tests_relpath: Optional[str] = None
 
     @model_validator(mode="after")
     def validate_optional_relpaths(self) -> "AutopilotSummary":
@@ -1185,4 +1303,6 @@ class AutopilotSummary(BaseModel):
             _assert_safe_relpath(self.visual_report_relpath, "自治视觉报告路径")
         if self.mindmap_relpath is not None:
             _assert_safe_relpath(self.mindmap_relpath, "自治脑图路径")
+        if self.archived_tests_relpath is not None:
+            _assert_safe_relpath(self.archived_tests_relpath, "归档测试目录路径")
         return self

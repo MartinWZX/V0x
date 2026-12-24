@@ -133,6 +133,21 @@ def run_cmd(
     target_languages: Optional[str] = typer.Option(
         None, "--target-languages", help="Comma-separated canonical lowercase languages."
     ),
+    alignment_threshold: Optional[float] = typer.Option(
+        None,
+        "--alignment-threshold",
+        "--theta",
+        help="Convergence alignment threshold theta (0-100%, recommended 95-98, or 100 for strict).",
+    ),
+    max_rounds: Optional[int] = typer.Option(
+        None, "--max-rounds", help="Maximum iteration rounds before circuit breaker pause (default 6)."
+    ),
+    stagnation_limit: Optional[int] = typer.Option(
+        None, "--stagnation-limit", help="Consecutive no-improvement rounds before pause (default 2)."
+    ),
+    freeze_rounds: Optional[int] = typer.Option(
+        None, "--freeze-rounds", help="Consecutive unchanged passing rounds before freezing a module (default 2)."
+    ),
     project_root: Path = typer.Option(Path("."), "--project-root", help="Target directory (auto-inits Git if needed)."),
     ui: bool = typer.Option(False, "--ui", help="Start built-in read-only live web monitor alongside run."),
     ui_port: int = typer.Option(8765, "--ui-port", help="Port for built-in live web monitor (used with --ui)."),
@@ -161,6 +176,14 @@ def run_cmd(
             auto_approve=auto,
             interactive_prompt_fn=prompt_fn,
             target_languages=langs,
+            alignment_threshold=alignment_threshold,
+            max_rounds=max_rounds,
+            stagnation_limit=stagnation_limit,
+            freeze_consecutive_rounds=freeze_rounds,
+            prompt_hyperparams=(
+                not auto and alignment_threshold is None and max_rounds is None and stagnation_limit is None
+            ),
+            confirm_v0_html=(not auto),
         )
     except (StateMachineError, DriverError, WorktreeError, ProtocolBrokerError, SandboxError) as exc:
         _emit_error(exc.code, exc.message, json_output=json_output)
@@ -282,6 +305,12 @@ def init_cmd(
     target_languages: Optional[str] = typer.Option(
         None, "--target-languages", help="Comma-separated canonical lowercase languages."
     ),
+    alignment_threshold: Optional[float] = typer.Option(
+        None, "--alignment-threshold", "--theta", help="Alignment threshold theta (0-100%)."
+    ),
+    max_rounds: Optional[int] = typer.Option(None, "--max-rounds", help="Maximum iteration rounds."),
+    stagnation_limit: Optional[int] = typer.Option(None, "--stagnation-limit", help="Stagnation circuit-breaker limit."),
+    freeze_rounds: Optional[int] = typer.Option(None, "--freeze-rounds", help="Consecutive unchanged passing rounds to freeze."),
     project_root: Path = typer.Option(Path("."), "--project-root", help="Target Git repository root."),
     json_output: bool = typer.Option(False, "--json", help="Emit JSON output to stdout."),
 ) -> None:
@@ -294,6 +323,10 @@ def init_cmd(
             raw_goal_or_change_request=goal,
             target_languages=langs,
             allow_auto_git_init=False,
+            alignment_threshold=alignment_threshold,
+            max_rounds=max_rounds,
+            stagnation_limit=stagnation_limit,
+            freeze_consecutive_rounds=freeze_rounds,
         )
     except (StateMachineError, WorktreeError) as exc:
         _emit_error(exc.code, exc.message, json_output=json_output)

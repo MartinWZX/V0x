@@ -228,7 +228,17 @@ def _normalize_and_overwrite_nodes(
         node_kind="project",
         label=f"PRD v0 · {project_name}",
         responsibility_summary=_format_prd_v0_root_summary(v0_prd),
+        schema_key="project_name",
     )
+
+    def _schema_key_for_fp(eid: str, fp: Any) -> str:
+        if fp.entity_type == "module":
+            return f"modules[{fp.file_path}]"
+        if fp.entity_type == "type_container":
+            return f"modules[{fp.file_path}].types[{eid}]"
+        if fp.owner_type_id and fp.owner_type_id in ast_index.entities:
+            return f"modules[{fp.file_path}].types[{fp.owner_type_id}].methods[{eid}]"
+        return f"modules[{fp.file_path}].functions[{eid}]"
 
     # 2. Ingest caller-provided nodes with deterministic AST overwrite
     for node in nodes:
@@ -256,6 +266,7 @@ def _normalize_and_overwrite_nodes(
                     "start_line": fp.start_line,
                     "end_line": fp.end_line,
                     "downstream_entity_ids": list(fp.direct_downstream_ids),
+                    "schema_key": _schema_key_for_fp(node.entity_id, fp),
                 }
             )
             node_map[node.entity_id] = updated
@@ -297,6 +308,7 @@ def _normalize_and_overwrite_nodes(
             end_line=fp.end_line,
             responsibility_summary=summary,
             downstream_entity_ids=list(fp.direct_downstream_ids),
+            schema_key=_schema_key_for_fp(eid, fp),
         )
 
     # 4. Extract module-level global variables / constants from AST preambles as `variable` leaf nodes
@@ -323,6 +335,29 @@ def _normalize_and_overwrite_nodes(
                 start_line=ln,
                 end_line=ln,
                 responsibility_summary=f"Module-level global variable / constant `{cname}` in {mod_fp}",
+                schema_key=f"modules[{mod_fp}].global_variables[{cname}]",
+            )
+
+    # 5. Extract function-local variables as `local_variable` leaf nodes (PRD §6.3)
+    for func_eid, local_vars in sorted(ast_index.local_variables.items()):
+        func_ent = ast_index.entities.get(func_eid)
+        if func_ent is None or func_eid not in node_map:
+            continue
+        for var_name, ln in local_vars:
+            loc_eid = f"{func_eid}::local::{var_name}"
+            if loc_eid in node_map:
+                continue
+            node_map[loc_eid] = MindmapNodeMeta(
+                entity_id=loc_eid,
+                parent_entity_id=func_eid,
+                node_kind="local_variable",
+                label=var_name,
+                language=func_ent.language,
+                file_relpath=func_ent.file_path,
+                start_line=ln,
+                end_line=ln,
+                responsibility_summary=f"Local variable `{var_name}` in {func_eid}",
+                schema_key=f"modules[{func_ent.file_path}].functions[{func_eid}].local_variables[{var_name}]",
             )
 
     kind_order = {
@@ -332,6 +367,7 @@ def _normalize_and_overwrite_nodes(
         "type_container": 3,
         "function": 4,
         "variable": 5,
+        "local_variable": 6,
     }
     return sorted(node_map.values(), key=lambda n: (kind_order.get(n.node_kind, 9), n.entity_id))
 
@@ -414,6 +450,7 @@ def render_prd_v0_mindmap_html(
             file_relpath=mod.file_path,
             responsibility_summary=mod.responsibility,
             downstream_entity_ids=list(mod.dependencies),
+            schema_key=f"modules[{mod.entity_id}]",
         )
         for tc in mod.types:
             node_map[tc.entity_id] = MindmapNodeMeta(
@@ -424,6 +461,7 @@ def render_prd_v0_mindmap_html(
                 language=tc.language,
                 file_relpath=mod.file_path,
                 responsibility_summary=f"({tc.kind}) {tc.responsibility}",
+                schema_key=f"modules[{mod.entity_id}].types[{tc.entity_id}]",
             )
             for m in tc.methods:
                 node_map[m.entity_id] = MindmapNodeMeta(
@@ -438,6 +476,7 @@ def render_prd_v0_mindmap_html(
                         f"In: {', '.join(m.inputs_contract)} | Out: {', '.join(m.outputs_contract)}"
                     ),
                     downstream_entity_ids=list(m.calls),
+                    schema_key=f"modules[{mod.entity_id}].types[{tc.entity_id}].methods[{m.entity_id}]",
                 )
         for fn in mod.functions:
             node_map[fn.entity_id] = MindmapNodeMeta(
@@ -452,6 +491,7 @@ def render_prd_v0_mindmap_html(
                     f"In: {', '.join(fn.inputs_contract)} | Out: {', '.join(fn.outputs_contract)}"
                 ),
                 downstream_entity_ids=list(fn.calls),
+                schema_key=f"modules[{mod.entity_id}].functions[{fn.entity_id}]",
             )
 
     kind_order = {"project": 0, "submodule": 1, "module": 2, "type_container": 3, "function": 4, "variable": 5}

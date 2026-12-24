@@ -51,6 +51,8 @@ class ASTIndex:
     original_line_ranges: dict[str, tuple[int, int]] = field(default_factory=dict)
     # Raw extracted signatures by entity_id
     signatures: dict[str, str] = field(default_factory=dict)
+    # Local variables (name, 1-based original line) per function/method entity_id
+    local_variables: dict[str, list[tuple[str, int]]] = field(default_factory=dict)
 
 
 def compute_tarjan_scc(nodes: Sequence[str], edges: dict[str, set[str]]) -> list[list[str]]:
@@ -267,9 +269,19 @@ def index_repository_ast(
         norm_raw = decode_and_normalize_source(raw_bytes, rel)
         stripped = adapter.strip_comments_and_docs(norm_raw, rel)
 
-        # Original tree: ONLY extract line numbers keyed by entity_id (NEVER reuse byte offsets across trees!)
+        # Original tree: ONLY extract line numbers & local variables keyed by entity_id (NEVER reuse byte offsets across trees!)
         orig_entities = adapter.extract_entities_and_calls(rel, norm_raw)
         orig_lines = {e.entity_id: (e.start_line, e.end_line) for e in orig_entities}
+        for orig_ent in orig_entities:
+            if orig_ent.entity_type == "function":
+                lvars = adapter.extract_local_variables_in_span(
+                    norm_raw,
+                    orig_ent.start_byte,
+                    orig_ent.end_byte,
+                    rel,
+                )
+                if lvars:
+                    index.local_variables[orig_ent.entity_id] = lvars
         orig_total_lines = max(1, norm_raw.count(b"\n") + (0 if norm_raw.endswith(b"\n") else 1))
         index.original_line_ranges[rel] = (1, orig_total_lines)
 

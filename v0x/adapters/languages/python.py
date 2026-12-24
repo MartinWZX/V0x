@@ -329,6 +329,7 @@ class PythonAdapter(TreeSitterAdapter):
             *,
             owner_type_id: str | None,
             owner_fields: list[str],
+            in_protocol: bool = False,
         ) -> ExtractedEntity:
             name_n = func_node.child_by_field_name("name")
             name = (
@@ -380,7 +381,7 @@ class PythonAdapter(TreeSitterAdapter):
                 start_byte=outer_node.start_byte,
                 end_byte=outer_node.end_byte,
                 signature=sig_line,
-                is_abstract_or_interface=is_overload or is_abstractmethod,
+                is_abstract_or_interface=is_overload or is_abstractmethod or in_protocol,
                 owner_type_id=owner_type_id,
                 referenced_owner_fields=ref_fields,
                 called_symbols=calls,
@@ -421,6 +422,7 @@ class PythonAdapter(TreeSitterAdapter):
                                     decs,
                                     owner_type_id=type_entity_id,
                                     owner_fields=field_names,
+                                    in_protocol=is_protocol,
                                 )
                             )
                         elif defn is not None and defn.type == "class_definition":
@@ -433,6 +435,7 @@ class PythonAdapter(TreeSitterAdapter):
                                 [],
                                 owner_type_id=type_entity_id,
                                 owner_fields=field_names,
+                                in_protocol=is_protocol,
                             )
                         )
                     elif stmt.type == "class_definition":

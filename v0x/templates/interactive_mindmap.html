@@ -20,6 +20,7 @@
       --k-type: #7c3aed;
       --k-func: #0369a1;
       --k-var: #b45309;
+      --k-local: #9333ea;
     }
     * { box-sizing: border-box; }
     body {
@@ -279,6 +280,7 @@
     .k-type_container { background: var(--k-type); }
     .k-function { background: var(--k-func); }
     .k-variable { background: var(--k-var); }
+    .k-local_variable { background: var(--k-local); }
     .toggle { width: 14px; text-align: center; color: var(--muted); user-select: none; }
     .children { margin-left: 14px; border-left: 1px dashed #374151; padding-left: 5px; }
   </style>
@@ -321,6 +323,7 @@
         <span class="legend-item"><span class="dot" style="background:var(--k-type)"></span><span id="leg-type">Type/Class</span></span>
         <span class="legend-item"><span class="dot" style="background:var(--k-func)"></span><span id="leg-func">Function/Method</span></span>
         <span class="legend-item"><span class="dot" style="background:var(--k-var)"></span><span id="leg-var">Global/Const</span></span>
+        <span class="legend-item"><span class="dot" style="background:var(--k-local)"></span><span id="leg-local">Local Var</span></span>
       </div>
     </section>
     <section class="detail-pane">
@@ -354,6 +357,7 @@
           legType: "Type/Class",
           legFunc: "Function/Method",
           legVar: "Global/Const",
+          legLocal: "Local Var",
           selectPrompt: "Select a node to inspect",
           navOverview: "Lifecycle Overview",
           navV0: "PRD v0 Blueprint",
@@ -361,7 +365,7 @@
           noFileMsg: "Architectural / PRD specification node (no single source file).",
           blueprintPathMsg: "PRD Blueprint node -> target path: ",
           nodesSummary: function (total, c) {
-            return String(total) + " nodes (" + c.module + " mods, " + c.type_container + " types, " + c.function + " funcs, " + c.variable + " globals)";
+            return String(total) + " nodes (" + c.module + " mods, " + c.type_container + " types, " + c.function + " funcs, " + c.variable + " globals, " + c.local_variable + " locals)";
           }
         },
         zh: {
@@ -371,7 +375,7 @@
           btnHybrid: "脑图 + 目录树",
           btnCanvas: "宽画布模式",
           btnTree: "大纲 + 源码",
-          searchPlaceholder: "搜索模块、类型、函数、全局常量...",
+          searchPlaceholder: "搜索模块、类型、函数、全局常量、局部变量...",
           btnFit: "适配画布",
           btnExpandMod: "展开至模块",
           btnExpandAll: "全部展开",
@@ -381,6 +385,7 @@
           legType: "类型/类",
           legFunc: "函数/方法",
           legVar: "全局/常量",
+          legLocal: "局部变量",
           selectPrompt: "点击任意节点查看契约与源码",
           navOverview: "生命周期总览",
           navV0: "PRD v0 蓝图",
@@ -388,7 +393,7 @@
           noFileMsg: "架构 / PRD 规范节点（无单一源码文件）。",
           blueprintPathMsg: "PRD 蓝图节点 -> 目标路径：",
           nodesSummary: function (total, c) {
-            return String(total) + " 节点（" + c.module + " 模块，" + c.type_container + " 类型，" + c.function + " 函数，" + c.variable + " 常量）";
+            return String(total) + " 节点（" + c.module + " 模块，" + c.type_container + " 类型，" + c.function + " 函数，" + c.variable + " 全局，" + c.local_variable + " 局部）";
           }
         }
       };
@@ -419,7 +424,7 @@
       const nodeById = new Map();
       const childrenByParent = new Map();
 
-      const kindCounts = { submodule: 0, module: 0, type_container: 0, function: 0, variable: 0 };
+      const kindCounts = { submodule: 0, module: 0, type_container: 0, function: 0, variable: 0, local_variable: 0 };
       for (const n of nodes) {
         nodeById.set(n.entity_id, n);
         if (kindCounts[n.node_kind] !== undefined) kindCounts[n.node_kind]++;
@@ -487,11 +492,14 @@
       function applyDefaultCollapse() {
         collapsed.clear();
         const shouldCollapseModules = nodes.length > 60;
+        const shouldCollapseLocals = nodes.length > 40;
         for (const n of nodes) {
+          const hasKids = (childrenByParent.get(n.entity_id) || []).length > 0;
+          if (!hasKids) continue;
           if (shouldCollapseModules && (n.node_kind === "module" || n.node_kind === "type_container")) {
-            if ((childrenByParent.get(n.entity_id) || []).length > 0) {
-              collapsed.add(n.entity_id);
-            }
+            collapsed.add(n.entity_id);
+          } else if (shouldCollapseLocals && n.node_kind === "function") {
+            collapsed.add(n.entity_id);
           }
         }
       }
@@ -503,7 +511,8 @@
         module: { fill: "#064e3b", stroke: "#34d399" },
         type_container: { fill: "#4c1d95", stroke: "#a78bfa" },
         function: { fill: "#0c4a6e", stroke: "#60a5fa" },
-        variable: { fill: "#78350f", stroke: "#fbbf24" }
+        variable: { fill: "#78350f", stroke: "#fbbf24" },
+        local_variable: { fill: "#3b0764", stroke: "#c084fc" }
       };
 
       // Pan/Zoom state
@@ -608,7 +617,8 @@
           ? " (" + String(node.file_relpath) + (node.start_line ? ":" + String(node.start_line) + "-" + String(node.end_line) : "") + ")"
           : "";
         metaTitle.textContent = "[" + String(node.node_kind || "").toUpperCase() + "] " + String(node.entity_id) + loc;
-        metaSummary.textContent = String(node.responsibility_summary || "");
+        const skPrefix = node.schema_key ? "[Schema Key: " + String(node.schema_key) + "]\n" : "";
+        metaSummary.textContent = skPrefix + String(node.responsibility_summary || "");
         edgesRow.textContent = "";
         for (const dstId of (node.downstream_entity_ids || [])) {
           const chip = document.createElement("button");
@@ -801,6 +811,7 @@
             : node.node_kind === "submodule" ? "sub"
             : node.node_kind === "function" ? "fn"
             : node.node_kind === "variable" ? "var"
+            : node.node_kind === "local_variable" ? "loc"
             : node.node_kind === "module" ? "mod"
             : "v0";
           kind.textContent = shortKind;
@@ -883,6 +894,7 @@
         document.getElementById("leg-type").textContent = t("legType");
         document.getElementById("leg-func").textContent = t("legFunc");
         document.getElementById("leg-var").textContent = t("legVar");
+        document.getElementById("leg-local").textContent = t("legLocal");
         renderNavBar();
         if (selectedId && nodeById.has(selectedId)) {
           renderSource(nodeById.get(selectedId));
