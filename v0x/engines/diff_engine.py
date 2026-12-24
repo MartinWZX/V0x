@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import deque
 import json
+import re
 from typing import Any, Iterable, Literal, Optional, Sequence
 
 from v0x.core.schemas import (
@@ -197,6 +198,76 @@ def compute_full_repo_freeze_closure(
             return sorted(working)
 
 
+def _find_live_private_entities(prd_ids: set[str], ast_idx: ASTIndex) -> set[str]:
+    """Fixed-point closure of live private entities omitted from public-only PRDs.
+
+    Exempts:
+      - private helpers reachable via static call edges from live entities;
+      - private methods of live classes and all methods of live private classes
+        (covers inherited base classes, framework hook overrides, HTTP/MCP handlers);
+      - decorated private callables (callbacks/CLI hooks);
+      - private entities whose base name appears as a whole-word identifier outside
+        their own definition span (module-level calls, callbacks, base classes, cross-file refs).
+    Genuinely unreachable dead private entities are NOT added and remain flagged REDUNDANT.
+    """
+    live: set[str] = set(prd_ids) | find_reachable_private_helpers(prd_ids, ast_idx)
+
+    # Cache raw bytes & decoded text of source files on disk once
+    raw_bytes_cache: dict[str, bytes] = {}
+    text_cache: dict[str, str] = {}
+    root = ast_idx.root_dir
+    if root is not None:
+        for srel in ast_idx.source_files:
+            sfp = root / srel
+            if sfp.is_file():
+                rb = sfp.read_bytes()
+                raw_bytes_cache[srel] = rb
+                text_cache[srel] = rb.decode("utf-8", errors="replace")
+
+    changed = True
+    while changed:
+        changed = False
+        new_additions: set[str] = set()
+        for eid, ent in ast_idx.entities.items():
+            if eid in live:
+                continue
+            # Methods belonging to a live class (private overrides of public classes OR any method of live private class)
+            if ent.owner_type_id and ent.owner_type_id in live:
+                owner_ent = ast_idx.entities.get(ent.owner_type_id)
+                if ent.visibility == "private" or (owner_ent is not None and owner_ent.visibility == "private"):
+                    new_additions.add(eid)
+                    continue
+            if ent.visibility != "private":
+                continue
+            # Skip non-empty module files? No, only exempt private functions/types/methods
+            if ent.entity_type == "module":
+                continue
+            span = ast_idx.stripped_byte_spans.get(eid)
+            rb = raw_bytes_cache.get(ent.file_path)
+            if span is not None and rb is not None:
+                s, e = span
+                if rb[s:e].lstrip().startswith(b"@"):
+                    new_additions.add(eid)
+                    continue
+                base_sym = extract_base_symbol_name(eid)
+                if base_sym and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", base_sym):
+                    word_re = re.compile(rf"\b{re.escape(base_sym)}\b")
+                    outside = (rb[:s] + b"\n" + rb[e:]).decode("utf-8", errors="replace")
+                    if word_re.search(outside) or any(
+                        srel != ent.file_path and word_re.search(txt)
+                        for srel, txt in text_cache.items()
+                    ):
+                        new_additions.add(eid)
+                        continue
+        if new_additions:
+            live |= new_additions
+            expanded = find_reachable_private_helpers(live, ast_idx)
+            if not expanded.issubset(live):
+                live |= expanded
+            changed = True
+    return live - prd_ids
+
+
 def compute_structural_diffs(
     target_prd: PRDSpec,
     ast_idx: ASTIndex,
@@ -233,15 +304,15 @@ def compute_structural_diffs(
             )
 
     # 2. REDUNDANT entities present in ast_idx but absent in target_prd
-    # Exempt undeclared empty __init__.py package markers AND full-repo reachable private helpers!
-    reachable_private = find_reachable_private_helpers(prd_ids, ast_idx)
+    # Exempt undeclared empty __init__.py package markers AND live private implementation entities!
+    live_private = _find_live_private_entities(prd_ids, ast_idx)
     for eid in sorted(ast_idx.entities.keys()):
         if eid in prd_ids:
             continue
         ent = ast_idx.entities[eid]
         if ent.is_empty_package_marker and eid not in prd_mod_ids:
             continue
-        if ent.visibility == "private" and eid in reachable_private:
+        if eid in live_private:
             continue
         # Also exempt private members of an expected type if reachable or private helper
         diffs.append(

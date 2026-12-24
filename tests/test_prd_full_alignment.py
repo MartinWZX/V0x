@@ -905,3 +905,87 @@ def test_preflight_fixes_protocol_stubs_dead_code_safety_agent4_inc_and_agent5_c
     assert res_patch.current_state == SessionState.PATCHING
     assert res_patch.next_dispatches[0].allowed_write_relpaths == ["alpha.py"]
 
+    # 7. compute_structural_diffs exempts live private base classes/overrides/callbacks/module-called
+    #    helpers while STILL flagging genuinely unreachable dead private functions as REDUNDANT.
+    from v0x.engines.diff_engine import compute_structural_diffs
+
+    sd_dir = tmp_path / "sd_live_priv"
+    sd_dir.mkdir()
+    (sd_dir / "svc.py").write_text(
+        "def _mod_init() -> int:\n"
+        "    return 1\n\n"
+        "def _leaf_used_by_override() -> int:\n"
+        "    return 2\n\n"
+        "def _dead_private() -> int:\n"
+        "    return 99\n\n"
+        "def _deco(fn):\n"
+        "    return fn\n\n"
+        "@_deco\n"
+        "def _decorated_cb() -> int:\n"
+        "    return 3\n\n"
+        "class _PrivateBase:\n"
+        "    def _hook(self) -> int:\n"
+        "        return _leaf_used_by_override()\n\n"
+        "class PublicImpl(_PrivateBase):\n"
+        "    def run(self) -> int:\n"
+        "        return self._hook()\n\n"
+        "INIT_VAL = _mod_init()\n",
+        encoding="utf-8",
+    )
+    sd_ast = index_repository_ast(sd_dir)
+    sd_prd = PRDSpec(
+        version_tag="v0",
+        source_mode="brownfield",
+        project_name="sd_live_priv",
+        target_languages=["python"],
+        business_goal="Test live private diff exemption",
+        boundaries=BoundarySpec(positive_boundaries=["PublicImpl.run"], negative_boundaries=["no net"]),
+        modules=[
+            ModuleSpec(
+                entity_id="svc.py",
+                file_path="svc.py",
+                language="python",
+                responsibility="Service",
+            )
+        ],
+        e2e_acceptance_scenarios=["PublicImpl().run() == 2"],
+    )
+    # Include PublicImpl and PublicImpl::run in prd_ids
+    from v0x.core.schemas import TypeContainerSpec
+
+    sd_prd = sd_prd.model_copy(
+        update={
+            "modules": [
+                ModuleSpec(
+                    entity_id="svc.py",
+                    file_path="svc.py",
+                    language="python",
+                    responsibility="Service",
+                    types=[
+                        TypeContainerSpec(
+                            entity_id="svc.py::PublicImpl",
+                            name="PublicImpl",
+                            kind="class",
+                            language="python",
+                            responsibility="Public subclass",
+                            methods=[
+                                FunctionSpec(
+                                    entity_id="svc.py::PublicImpl::run",
+                                    name="run",
+                                    language="python",
+                                    signature="def run(self) -> int",
+                                    responsibility="Run hook",
+                                    inputs_contract=[],
+                                    outputs_contract=["int"],
+                                )
+                            ],
+                        )
+                    ],
+                )
+            ]
+        }
+    )
+    sd_diffs = compute_structural_diffs(sd_prd, sd_ast)
+    sd_redundant = [d.entity_id for d in sd_diffs if d.verdict == SemanticVerdict.REDUNDANT]
+    assert sd_redundant == ["svc.py::_dead_private"]
+
