@@ -60,5 +60,6 @@ v0x privacy --project-root . --json
 
 - [API & CLI Reference](API_DOCS.md)
 - [Architecture Guide](docs/ARCHITECTURE.md)
+- [Deployment & Operations Guide](docs/DEPLOYMENT.md)
 - [Changelog](CHANGELOG.md)
 - [License (MIT)](LICENSE)

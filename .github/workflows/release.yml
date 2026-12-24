@@ -34,8 +34,8 @@ jobs:
       - name: Run test suite
         run: uv run --python 3.12 pytest -W error -v
 
-      - name: Run Hook 5 privacy audit (dry-run)
-        run: uv run --python 3.12 v0x publish --dry-run --json
+      - name: Run Hook 5 privacy audit
+        run: uv run --python 3.12 v0x privacy --json
 
       - name: Build sdist and wheel
         run: uv build
@@ -46,6 +46,10 @@ jobs:
           uv pip install --python /tmp/v0x-release-smoke/bin/python dist/*.whl
           /tmp/v0x-release-smoke/bin/v0x --version
           /tmp/v0x-release-smoke/bin/v0x --help
+          mkdir -p /tmp/v0x-release-smoke-proj
+          /tmp/v0x-release-smoke/bin/v0x setup --project --target antigravity --project-root /tmp/v0x-release-smoke-proj --json
+          test -f /tmp/v0x-release-smoke-proj/.agents/skills/v0x/SKILL.md
+          test -d /tmp/v0x-release-smoke-proj/.agents/skills/v0x/references
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4

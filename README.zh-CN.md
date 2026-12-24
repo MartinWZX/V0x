@@ -62,5 +62,6 @@ v0x privacy --project-root . --json
 
 - [API 与 CLI 参考手册](API_DOCS.md)
 - [系统架构说明](docs/ARCHITECTURE.md)
+- [部署与运维指南](docs/DEPLOYMENT.md)
 - [变更日志（CHANGELOG）](CHANGELOG.md)
 - [开源协议（MIT License）](LICENSE)

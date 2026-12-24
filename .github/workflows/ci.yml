@@ -39,8 +39,8 @@ jobs:
       - name: Run test suite
         run: uv run --python ${{ matrix.python-version }} pytest -W error -v
 
-      - name: Run Hook 5 privacy audit (dry-run)
-        run: uv run --python ${{ matrix.python-version }} v0x publish --dry-run --json
+      - name: Run Hook 5 privacy audit
+        run: uv run --python ${{ matrix.python-version }} v0x privacy --json
 
   build:
     name: Build & Wheel Smoke Test
@@ -64,3 +64,7 @@ jobs:
           /tmp/v0x-smoke/bin/v0x --version
           /tmp/v0x-smoke/bin/v0x --help
           /tmp/v0x-smoke/bin/python -m v0x --version
+          mkdir -p /tmp/v0x-smoke-proj
+          /tmp/v0x-smoke/bin/v0x setup --project --target antigravity --project-root /tmp/v0x-smoke-proj --json
+          test -f /tmp/v0x-smoke-proj/.agents/skills/v0x/SKILL.md
+          test -d /tmp/v0x-smoke-proj/.agents/skills/v0x/references

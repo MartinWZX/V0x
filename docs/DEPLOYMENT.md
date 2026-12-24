@@ -1,79 +1,83 @@
-# V0x Deployment & Operations Guide
+# V0x v0.2.0 Deployment & Operations Guide
 
 ## 1. Prerequisites
 
 - Python `>= 3.11`
 - Git (`>= 2.30` recommended for linked worktree support)
 - `uv` (recommended for isolated tool installation and dependency syncing)
-- Optional local CLI drivers: `claude` or `codex` (or an OpenAI-compatible HTTP endpoint)
+- A host AI agent (Antigravity, Claude Code, Cursor, or Codex) to orchestrate the Skill pack and spawn isolated sub-agents
 
 ## 2. Installation
 
 ```bash
 # Install V0x CLI globally from the repository root
-uv tool install --editable .
+uv tool install --editable . --force
 
 # Verify CLI installation
 v0x --version
 v0x --help
 ```
 
-For development and running tests locally:
+For local development and verification:
 
 ```bash
 uv sync
-uv run pytest -q
 uv run ruff check v0x tests
+uv run pytest -W error -v
 ```
 
-## 3. IDE Integration (`v0x setup`)
+## 3. Host Skill Setup (`v0x setup`)
 
-Register V0x MCP Server and Skill manifests non-destructively into Claude Code, Cursor, and Codex:
+Install the progressive V0x Skill pack (`v0x/skill/`) non-destructively into your host agent (no MCP server configuration required):
 
 ```bash
-# Global registration (default)
-v0x setup --target all --launcher v0x
+# Global install for Antigravity (~/.gemini/config/skills/v0x/)
+v0x setup --global --target antigravity --json
 
-# Per-project registration
-v0x setup --project --project-root <PROJECT_DIR> --target all
+# Global install for all supported hosts (antigravity, claude, cursor, codex)
+v0x setup --global --target all --json
 
-# Clean uninstall (preserves unrelated user configuration)
-v0x setup --uninstall --target all
+# Per-project install (e.g., .agents/skills/v0x/ or .claude/skills/v0x/)
+v0x setup --project --project-root <PROJECT_DIR> --target all --json
+
+# Clean uninstall (preserves unrelated host configuration)
+v0x setup --uninstall --target all --json
 ```
 
-## 4. Running Convergence Sessions
+## 4. Operational Workflow (7 Atomic Commands)
 
 ```bash
-# Standalone with OpenAI-compatible HTTP endpoint
-export V0X_API_BASE="https://api.example.com/v1"
-export V0X_API_KEY="<TOKEN>"
-export V0X_MODEL="<MODEL_NAME>"
-v0x run "Build a deterministic CLI utility" --theta 98 --max-rounds 6 --stagnation-limit 2 --freeze-rounds 2
+# 1. Strip comments/docs, keep runtime configs, archive legacy tests
+v0x strip --project-root <PROJECT_DIR> --archive-tests-dir .v0x/tests-sandbox/legacy --json
 
-# Standalone brownfield baseline audit with live monitor
-v0x run --project-root <PROJECT_DIR> --driver claude-cli --ui --ui-port 8765 --lang zh
+# 2. Run tests in an external OS-temp sandbox (live-e2e builds a fresh venv + preserves host proxy/CLI)
+v0x sandbox --project-root <PROJECT_DIR> --pure-dir .v0x/pure \
+  --overlay-dir .v0x/tests-sandbox/legacy --profile live-e2e \
+  --command "python -m pytest -q" --json
 
-# Offline deterministic self-test
-v0x run "Build calculator" --project-root <TEMP_DIR> --driver mock --auto
+# 3. Extract compact module-level pure code + 1-hop interface contracts
+v0x slice --pure-dir .v0x/pure --modules <mod_a,mod_b> --with-1hop --json
+
+# 4. Validate unified PRD Schema, compute key-level dual diff, or render HTML mindmaps
+v0x prd schema --output .v0x/prd_schema.json --json
+v0x prd validate .v0x/prd_v0.json --json
+v0x prd diff --v0 .v0x/prd_v0.json --curr .v0x/prd_vn.json --html-out .v0x/dual_diff.html --json
+v0x prd mindmap --v0 .v0x/prd_v0.json --source-dir <PROJECT_DIR> --html-out .v0x/mindmap.html --json
+
+# 5. Track 2-round module freeze & enforce Stage-3 zero-logic-drift lock
+v0x freeze check-modules --pure-dir .v0x/pure --state-file .v0x/freeze_state.json --round 1 --json
+v0x freeze lock --pure-dir .v0x/pure --lock-file .v0x/freeze_lock.json --json
+v0x freeze verify --target-dir <PROJECT_DIR> --lock-file .v0x/freeze_lock.json --json
+
+# 6. CI / pre-release privacy & absolute-path gate (exits 1 on any error)
+v0x privacy --project-root <PROJECT_DIR> --json
 ```
 
-## 5. Read-Only Live Monitor (`v0x ui`)
+## 5. Operational Notes & Boundaries
 
-```bash
-v0x ui --host 127.0.0.1 --port 8765 --project-root <PROJECT_DIR> --open
-```
-
-- Default binding is loopback `127.0.0.1`.
-- Strictly read-only: queries `.v0x/ledger.db` with `?mode=ro` and rejects `POST`, `PUT`, `PATCH`, and `DELETE` with HTTP `405`.
-- Keep single-session-per-repo sequential execution during final `release-merge` operations.
-
-## 6. Operational Constraints & Known Boundaries
-
-- Callers should sanitize host environment variables before invoking `v0x` (the sandbox strips keys matching `_SECRET_ENV_RE` and sets offline ecosystem env vars).
+- **`isolated` vs `live-e2e` sandbox profiles**:
+  - `isolated` runs offline (`UV_OFFLINE=1`, `PIP_NO_INDEX=1`), strips secret env vars, and falls back to the target repo's `.venv`/`venv` before V0x's own Python.
+  - `live-e2e` creates a fresh venv from `pyproject.toml` or `requirements*.txt` (surfacing missing packages immediately) while preserving host proxy variables (`ALL_PROXY`, `HTTP_PROXY`, `HTTPS_PROXY`), `PATH`, and `HOME` for real external CLI/API probes.
 - Above `50 MiB`, sandbox overlay copying switches to subset mode (`__init__.py`, `INFRA_MANIFEST_GLOBS`, `RUNTIME_STATIC_ASSET_GLOBS`, and files `<= 256 KiB`).
-- Existing repositories (`brownfield` / `self_bootstrap`) must have a clean Git working tree before initializing a session.
-- Always run the zero-exemption privacy check prior to publishing:
-
-```bash
-v0x publish --dry-run --json
-```
+- Inside test/fixture paths (`tests/`, `test/`, `__tests__/`, `fixtures/`, `test_*`, `*_test.*`, `conftest.py`), synthetic `pii_data` and bare PEM headers are downgraded to `warning` unless `--strict-all` is set. Real vendor credentials, local absolute paths, and unsafe symlinks remain blocking `error` everywhere.
+- In CI, always run `v0x privacy --json` (it exits `1` whenever `errors_count > 0`).
