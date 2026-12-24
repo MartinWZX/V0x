@@ -1,4 +1,6 @@
-"""Zero-LLM-SDK pluggable sub-agent drivers (stdlib urllib HTTP, local CLI, deterministic mock)."""
+"""Provides sub-agent execution drivers (OpenAI-compatible HTTP, local CLI, and deterministic mock) with jailed workspace file ops, sandbox loop handling, and driver resolution."""
+
+
 
 from __future__ import annotations
 
@@ -47,7 +49,7 @@ _MAX_SANDBOX_TURNS = 6
 
 
 class DriverError(RuntimeError):
-    """Structured error raised when a sub-agent driver cannot be resolved or invoked."""
+    
 
     def __init__(self, code: str, message: str) -> None:
         super().__init__(f"[{code}] {message}")
@@ -56,7 +58,7 @@ class DriverError(RuntimeError):
 
 
 def _extract_balanced_json_after(text: str, marker: str) -> Any | None:
-    """Parse nested JSON array/object after `marker` using balanced bracket counting (Invariant #26)."""
+    
     idx = text.find(marker)
     if idx == -1:
         return None
@@ -117,7 +119,7 @@ def _apply_jailed_file_ops(
     file_writes: dict[str, str],
     file_deletes: Sequence[str] = (),
 ) -> None:
-    """Apply driver-supplied file_writes and file_deletes strictly jailed within workspace_relpath."""
+    
     ws_root = (project_root.resolve(strict=False) / workspace_relpath).resolve(strict=False)
     for rel, content in file_writes.items():
         try:
@@ -149,17 +151,11 @@ def _apply_jailed_file_ops(
             target.unlink()
 
 
-def _apply_jailed_file_writes(
-    project_root: Path,
-    workspace_relpath: str,
-    file_writes: dict[str, str],
-) -> None:
-    """Backward-compatible wrapper applying file_writes strictly jailed within workspace_relpath."""
-    _apply_jailed_file_ops(project_root, workspace_relpath, file_writes)
+
 
 
 def _build_driver_envelope_note(packet: SubAgentDispatchPacket) -> str:
-    """Build envelope & compact expected JSON Schema instructions shared by HTTP and CLI drivers."""
+    
     parts: list[str] = []
     if packet.write_mode != "read_only":
         parts.append(
@@ -184,7 +180,7 @@ def _build_driver_envelope_note(packet: SubAgentDispatchPacket) -> str:
 
 
 class BaseSubAgentDriver(ABC):
-    """Abstract zero-LLM-SDK sub-agent execution driver."""
+    
 
     driver_name: str
 
@@ -196,11 +192,11 @@ class BaseSubAgentDriver(ABC):
         project_root: Path,
         run_sandbox_fn: SandboxExecutor,
     ) -> str:
-        """Execute a cold-start SubAgentDispatchPacket and return JSON string for submit_artifact."""
+        pass
 
 
 class OpenAICompatHTTPDriver(BaseSubAgentDriver):
-    """Stdlib urllib OpenAI-compatible HTTP driver with HTTP 400/422 response_format downgrade."""
+    
 
     driver_name = "http"
 
@@ -238,7 +234,7 @@ class OpenAICompatHTTPDriver(BaseSubAgentDriver):
         except urllib.error.HTTPError as exc:
             status_code = exc.code
             exc.close()
-            # Invariant #16: downgrade automatically on HTTP 400/422 when response_format is rejected
+             
             if use_json_format and status_code in (400, 422):
                 return self._post_chat(messages, use_json_format=False)
             raise DriverError("HTTP_DRIVER_ERROR", f"HTTP {status_code} from {url}") from exc
@@ -249,7 +245,7 @@ class OpenAICompatHTTPDriver(BaseSubAgentDriver):
             parsed_resp = json.loads(resp_text)
             return str(parsed_resp["choices"][0]["message"]["content"])
         except (json.JSONDecodeError, KeyError, IndexError, TypeError):
-            # Invariant #16: NEVER crash autopilot on malformed JSON; hand raw string to state machine for self-healing retry!
+             
             return resp_text
 
     def execute_dispatch(
@@ -275,7 +271,7 @@ class OpenAICompatHTTPDriver(BaseSubAgentDriver):
             try:
                 obj = json.loads(raw_content)
             except json.JSONDecodeError:
-                # Invariant #16: pass malformed JSON untouched to V0xStateMachine._reject_dispatch for self-healing retry
+                 
                 return raw_content
 
             if not isinstance(obj, dict):
@@ -342,7 +338,7 @@ class OpenAICompatHTTPDriver(BaseSubAgentDriver):
 
 
 class LocalCLIDriver(BaseSubAgentDriver):
-    """Shell-free stateless subprocess driver invoking `claude` or `codex` CLI with hard cwd/env isolation."""
+    
 
     _BLACKBOX_ROLES: frozenset[SubAgentRole] = frozenset(
         {
@@ -369,7 +365,7 @@ class LocalCLIDriver(BaseSubAgentDriver):
         packet: SubAgentDispatchPacket,
         project_root: Path,
     ) -> tuple[Path, Path | None]:
-        """Physically lock subprocess cwd to the minimal authorized directory (never dirty project_root)."""
+        
         is_blackbox_l5 = (
             packet.agent_role == SubAgentRole.AGENT_3_TIERED_TESTER
             and (
@@ -389,7 +385,7 @@ class LocalCLIDriver(BaseSubAgentDriver):
             tmp_dir = Path(tempfile.mkdtemp(prefix="v0x-cli-jail-")).resolve(strict=False)
             return tmp_dir, tmp_dir
 
-        # Write roles (Agent 2, 6, 7): strictly lock cwd to isolated worktree directory
+         
         candidate.mkdir(parents=True, exist_ok=True)
         return candidate, None
 
@@ -537,7 +533,7 @@ class LocalCLIDriver(BaseSubAgentDriver):
 
 
 class DeterministicMockDriver(BaseSubAgentDriver):
-    """Offline deterministic driver supporting greenfield, brownfield, 1A-1B-1A, and 2-round convergence."""
+    
 
     driver_name = "mock"
 
@@ -555,7 +551,7 @@ class DeterministicMockDriver(BaseSubAgentDriver):
     def _build_greenfield_prd(self, version_tag: str, source_mode: str, neg: list[str] | None = None) -> PRDSpec:
         return PRDSpec(
             version_tag=version_tag,
-            source_mode=source_mode,  # type: ignore[arg-type]
+            source_mode=source_mode,   
             project_name="v0x_app",
             target_languages=["python"],
             business_goal="Deterministic calculator module generated by V0x autopilot",
@@ -630,7 +626,7 @@ class DeterministicMockDriver(BaseSubAgentDriver):
         langs = sorted({m.language for m in modules}) or ["python"]
         return PRDSpec(
             version_tag=version_tag,
-            source_mode=source_mode,  # type: ignore[arg-type]
+            source_mode=source_mode,   
             project_name=source_dir.parent.name or "v0x_project",
             target_languages=langs,
             business_goal="Deterministic verified brownfield project",
@@ -738,7 +734,7 @@ class DeterministicMockDriver(BaseSubAgentDriver):
             ).model_dump_json()
 
         if role == SubAgentRole.AGENT_3_TIERED_TESTER:
-            # Parse authoritative metadata directly from system_prompt
+             
             m_tier = re.search(r'`tier`:\s*"([^"]+)"', packet.system_prompt)
             m_target = re.search(r'`target_entity_id`:\s*"([^"]+)"', packet.system_prompt)
             m_lang = re.search(r'`language`:\s*"([^"]+)"', packet.system_prompt)
@@ -825,12 +821,12 @@ class DeterministicMockDriver(BaseSubAgentDriver):
             return prd.model_dump_json()
 
         if role == SubAgentRole.AGENT_5_SEMANTIC_JUDGE:
-            # Invariant #26: balanced bracket JSON extraction (never non-greedy regex!)
+             
             pairs = _extract_balanced_json_after(packet.user_prompt, "二元组清单：") or []
             judgments = [
                 SemanticJudgmentItem(
                     entity_id=str(p[0]),
-                    aspect=str(p[1]),  # type: ignore[arg-type]
+                    aspect=str(p[1]),   
                     verdict=SemanticVerdict.EQUIVALENT,
                     rationale="Verified equivalent",
                 )
@@ -916,7 +912,7 @@ class DeterministicMockDriver(BaseSubAgentDriver):
 
 
 def resolve_driver(driver_spec: str = "auto") -> BaseSubAgentDriver:
-    """Resolve driver name (`auto|http|claude-cli|codex-cli|mock`) without third-party LLM SDKs."""
+    
     spec = driver_spec.strip().lower()
     if spec == "mock":
         return DeterministicMockDriver()

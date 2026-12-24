@@ -1,0 +1,519 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>V0x Dual-Diff Report</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --panel: #1e293b;
+      --border: #334155;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --err: #ef4444;
+      --accent: #38bdf8;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 20px;
+      background: var(--bg);
+      color: var(--text);
+      font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      line-height: 1.5;
+    }
+    .header {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 16px 20px;
+      margin-bottom: 18px;
+    }
+    .title-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .right-tools {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+    .lang-switch {
+      display: inline-flex;
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      overflow: hidden;
+      background: #0b1220;
+    }
+    .lang-btn {
+      border: 0;
+      background: transparent;
+      color: var(--muted);
+      padding: 3px 9px;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .lang-btn.active {
+      background: #0284c7;
+      color: #fff;
+    }
+    .badge {
+      display: inline-block;
+      padding: 3px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      background: #0284c7;
+      color: #fff;
+    }
+    .badge.ok { background: #15803d; }
+    .badge.err { background: #b91c1c; }
+    .badge.warn { background: #b45309; }
+    .meta {
+      margin-top: 8px;
+      color: var(--muted);
+      font-size: 13px;
+    }
+    .banner {
+      margin-top: 10px;
+      padding: 10px 12px;
+      background: #0b1220;
+      border-left: 3px solid var(--accent);
+      border-radius: 4px;
+      font-size: 13px;
+      white-space: pre-wrap;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+      gap: 16px;
+    }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 16px;
+    }
+    .card h2 {
+      margin: 0 0 12px;
+      font-size: 16px;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 8px;
+    }
+    .diff-item {
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      margin-bottom: 10px;
+      background: #0b1220;
+    }
+    .diff-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 13px;
+    }
+    .verdict {
+      font-size: 11px;
+      padding: 2px 7px;
+      border-radius: 6px;
+      font-weight: 700;
+    }
+    .verdict.MISSING { background: #991b1b; color: #fee2e2; }
+    .verdict.CONFLICT { background: #9a3412; color: #ffedd5; }
+    .verdict.REDUNDANT { background: #854d0e; color: #fef9c3; }
+    .verdict.EQUIVALENT { background: #166534; color: #dcfce7; }
+    .diff-detail {
+      margin-top: 6px;
+      font-size: 12px;
+      color: var(--muted);
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .empty {
+      color: var(--muted);
+      font-style: italic;
+      font-size: 13px;
+    }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <div class="title-row">
+      <h1 id="report-title" style="margin:0;font-size:20px;">V0x Dual-Diff</h1>
+      <div class="right-tools">
+        <div id="status-badges"></div>
+        <div class="lang-switch" role="group" aria-label="Language">
+          <button id="lang-en" type="button" class="lang-btn">EN</button>
+          <button id="lang-zh" type="button" class="lang-btn">中文</button>
+        </div>
+      </div>
+    </div>
+    <div id="meta-line" class="meta"></div>
+    <div id="raw-banner" class="banner" style="display:none;"></div>
+  </div>
+
+  <div id="fast-fail-card" class="card" style="display:none;margin-bottom:16px;border-color:#ef4444;">
+    <h2 id="fast-fail-title" style="color:#fca5a5;">Fast-Fail Diagnostics</h2>
+    <div id="fast-fail-body"></div>
+  </div>
+
+  <div id="field-stats-card" class="card" style="display:none;margin-bottom:16px;">
+    <h2 id="field-stats-title">Schema Field-Level Alignment</h2>
+    <div id="field-stats-body" class="meta" style="margin-top:0;"></div>
+  </div>
+
+  <div class="grid" style="margin-bottom:16px;">
+    <div class="card">
+      <h2 id="vertical-title">Vertical Diff vs Anchor</h2>
+      <div id="vertical-list"></div>
+    </div>
+    <div class="card">
+      <h2 id="horizontal-title">Horizontal Diff vs Previous</h2>
+      <div id="horizontal-list"></div>
+    </div>
+  </div>
+
+  <div id="field-diff-grid" class="grid" style="display:none;">
+    <div class="card">
+      <h2 id="vertical-field-title">Schema Key-Level Diff vs Anchor</h2>
+      <div id="vertical-field-list"></div>
+    </div>
+    <div class="card">
+      <h2 id="horizontal-field-title">Schema Key-Level Diff vs Previous</h2>
+      <div id="horizontal-field-list"></div>
+    </div>
+  </div>
+
+  <script id="v0x-dual-diff-data" type="application/json">{"phase":"pre_v0_refinement","round_num":3,"anchor_version_tag":"baseline","raw_prompt_banner":null,"prev_version_tag":"draft-2","current_version_tag":"draft-3","pure_round_tree_hash":null,"stage_rank":0,"fast_fail_triggered":false,"failed_tier":null,"failed_entity_ids":[],"vertical_diff_vs_anchor":[{"diff_id":"prd-diff-1","entity_id":"v0x/engines/web_server.py::V0xDashboardServer","aspect":"semantics","verdict":"CONFLICT","expected_spec":"Manages lifecycle of the read-only ThreadingHTTPServer dashboard in either background-thread or blocking mode.","actual_spec":"Strictly read-only ThreadingHTTPServer exposing dashboard HTML, JSON state snapshots, per-client SSE polling streams, and validated audit/diff/mindmap HTML artifacts with loopback-default --host binding (127.0.0.1) and best-effort _published_audit_belongs_to_session regex verification.","rationale":"Updated type_container specification for v0x/engines/web_server.py::V0xDashboardServer in draft-3.","schema_key":null},{"diff_id":"prd-diff-2","entity_id":"v0x/infra/worktree_manager.py::release_merge_to_target","aspect":"signature","verdict":"CONFLICT","expected_spec":"def release_merge_to_target(repo_root: Path, *, session_id: str, target_branch: str, base_target_sha: str, initial_pure_files: set[str], final_release_dir: Path, commit_message: str, run_regression_tests: bool = True, regression_test_command: Sequence[str] | None = None, archived_tests_relpath: str | None = None) -\u003e ReleaseMergeResult | Merges final_release_dir into target_branch via an advisory-locked temporary worktree after obsolete pruning, optional uv lock, and regression tests.","actual_spec":"def release_merge_to_target(repo_root: Path, *, session_id: str, target_branch: str, base_target_sha: str, initial_pure_files: set[str], final_release_dir: Path, commit_message: str, run_regression_tests: bool = True, regression_test_command: Sequence[str] | None = None, archived_tests_relpath: str | None = None) -\u003e ReleaseMergeResult | Merges final_release_dir into target_branch via a blocking flock/msvcrt advisory-locked temporary worktree (single-session-per-repo sequential merge) after obsolete pruning, optional uv lock, and regression tests.","rationale":"Updated function specification for v0x/infra/worktree_manager.py::release_merge_to_target in draft-3.","schema_key":null},{"diff_id":"prd-diff-3","entity_id":"project::positive_boundary","aspect":"positive_boundary","verdict":"EQUIVALENT","expected_spec":"ABSENT in baseline","actual_spec":"Keep run_autopilot default allow_auto_git_init=True while keeping init_cmd default False, allow docs/*.md updates during finalize_docs, and rely on manual idempotent retries after push failures (bs-6).","rationale":"Added positive boundary in draft-3.","schema_key":null},{"diff_id":"prd-diff-4","entity_id":"project::positive_boundary","aspect":"positive_boundary","verdict":"EQUIVALENT","expected_spec":"ABSENT in baseline","actual_spec":"Keep the single-shot ReviewPatchOutput contract in V0xStateMachine and document \u003e48KB PRDs under CLI argv limits as a known limitation (bs-1).","rationale":"Added positive boundary in draft-3.","schema_key":null},{"diff_id":"prd-diff-5","entity_id":"project::positive_boundary","aspect":"positive_boundary","verdict":"EQUIVALENT","expected_spec":"ABSENT in baseline","actual_spec":"Keep zero-retry driver execution (permitting only HTTP 400/422 response_format degradation and CLI flag fallback) and route all schema/validation errors to V0xStateMachine._reject_dispatch (bs-2).","rationale":"Added positive boundary in draft-3.","schema_key":null},{"diff_id":"prd-diff-6","entity_id":"project::positive_boundary","aspect":"positive_boundary","verdict":"EQUIVALENT","expected_spec":"ABSENT in baseline","actual_spec":"Maintain OS advisory locking on release_merge_to_target with single-repository sequential execution as an operational constraint, and use per-connection read-only SSE polling in V0xDashboardServer (bs-4).","rationale":"Added positive boundary in draft-3.","schema_key":null},{"diff_id":"prd-diff-7","entity_id":"project::positive_boundary","aspect":"positive_boundary","verdict":"EQUIVALENT","expected_spec":"ABSENT in baseline","actual_spec":"Preserve environment-variable-only offline configuration hints and document silently dropping \u003e256KB files or \u003e50MB workspaces as known codebase limitations (bs-3).","rationale":"Added positive boundary in draft-3.","schema_key":null},{"diff_id":"prd-diff-8","entity_id":"project::positive_boundary","aspect":"positive_boundary","verdict":"EQUIVALENT","expected_spec":"ABSENT in baseline","actual_spec":"Retain current privacy_scanner and git_publisher behavior as the codebase baseline with known limitations explicitly listed in audit reports (bs-5).","rationale":"Added positive boundary in draft-3.","schema_key":null},{"diff_id":"prd-diff-9","entity_id":"project::negative_boundary","aspect":"negative_boundary","verdict":"EQUIVALENT","expected_spec":"ABSENT in baseline","actual_spec":"Do not add driver-level semantic or schema retries beyond HTTP 400/422 response_format degradation and CLI flag fallback; delegate all schema/validation failures to V0xStateMachine._reject_dispatch.","rationale":"Added negative boundary in draft-3.","schema_key":null},{"diff_id":"prd-diff-10","entity_id":"project::negative_boundary","aspect":"negative_boundary","verdict":"EQUIVALENT","expected_spec":"ABSENT in baseline","actual_spec":"Do not add privacy-scan exemptions for secrets, private keys, connection strings, private IP literals, local absolute paths, emails, or personal identifiers in privacy_scanner or git_publisher; docs and fixtures must use placeholders (\u003cHOME_DIR\u003e, \u003cTOKEN\u003e, \u003cPRIVATE_IP\u003e).","rationale":"Added negative boundary in draft-3.","schema_key":null},{"diff_id":"prd-diff-11","entity_id":"project::negative_boundary","aspect":"negative_boundary","verdict":"EQUIVALENT","expected_spec":"ABSENT in baseline","actual_spec":"Do not add remote authentication, TLS termination, or multi-user hosting to V0xDashboardServer.","rationale":"Added negative boundary in draft-3.","schema_key":null},{"diff_id":"prd-diff-12","entity_id":"project::negative_boundary","aspect":"negative_boundary","verdict":"EQUIVALENT","expected_spec":"ABSENT in baseline","actual_spec":"Do not allow concurrent non-read-only dispatches targeting the same worktree_relpath, and do not merge final releases onto the target branch without holding the OS-level release advisory lock.","rationale":"Added negative boundary in draft-3.","schema_key":null},{"diff_id":"prd-diff-13","entity_id":"project::negative_boundary","aspect":"negative_boundary","verdict":"EQUIVALENT","expected_spec":"ABSENT in baseline","actual_spec":"Do not allow sandbox execution outside an active PENDING AGENT_3_TIERED_TESTER dispatch, nor allow sandbox or driver file operations to escape execution_workspace_relpath, traverse symlinks, or touch .git internals.","rationale":"Added negative boundary in draft-3.","schema_key":null},{"diff_id":"prd-diff-14","entity_id":"project::negative_boundary","aspect":"negative_boundary","verdict":"EQUIVALENT","expected_spec":"ABSENT in baseline","actual_spec":"Do not embed or depend on any vendor LLM SDK (such as openai, anthropic, google-genai, or langchain); external model calls must use stdlib urllib HTTP or shell=False local CLI subprocesses.","rationale":"Added negative boundary in draft-3.","schema_key":null},{"diff_id":"prd-diff-15","entity_id":"project::negative_boundary","aspect":"negative_boundary","verdict":"EQUIVALENT","expected_spec":"ABSENT in baseline","actual_spec":"Do not execute verification, build, or driver commands with shell=True, shell wrappers (sh, bash, dash, zsh, fish, ksh, csh, tcsh, cmd, powershell, pwsh, env, xargs, nohup), or unquoted shell metacharacters.","rationale":"Added negative boundary in draft-3.","schema_key":null},{"diff_id":"prd-diff-16","entity_id":"project::negative_boundary","aspect":"negative_boundary","verdict":"EQUIVALENT","expected_spec":"ABSENT in baseline","actual_spec":"Do not expose write, mutation, decision-submission, or artifact-upload routes on V0xDashboardServer; HTTP POST, PUT, DELETE, and PATCH must remain rejected with 405 Method Not Allowed.","rationale":"Added negative boundary in draft-3.","schema_key":null},{"diff_id":"prd-diff-17","entity_id":"project::negative_boundary","aspect":"negative_boundary","verdict":"EQUIVALENT","expected_spec":"ABSENT in baseline","actual_spec":"Do not install background daemons or edit user shell-profile files during v0x setup or skill_installer execution.","rationale":"Added negative boundary in draft-3.","schema_key":null},{"diff_id":"prd-diff-18","entity_id":"project::negative_boundary","aspect":"negative_boundary","verdict":"EQUIVALENT","expected_spec":"ABSENT in baseline","actual_spec":"Do not modify repository .gitignore files to ignore .v0x/ state (use \u003cgit-common-dir\u003e/info/exclude only), and do not allow patch deletion whitelists to delete required_static_assets or infra manifests.","rationale":"Added negative boundary in draft-3.","schema_key":null},{"diff_id":"prd-diff-19","entity_id":"project::negative_boundary","aspect":"negative_boundary","verdict":"EQUIVALENT","expected_spec":"ABSENT in baseline","actual_spec":"Do not perform force-pushes or remote Git history rewrites in git_publisher.","rationale":"Added negative boundary in draft-3.","schema_key":null},{"diff_id":"prd-diff-20","entity_id":"project::negative_boundary","aspect":"negative_boundary","verdict":"EQUIVALENT","expected_spec":"ABSENT in baseline","actual_spec":"Do not perform network requests or online package installs inside run_sandbox_command, including for custom .v0x-adapters.yaml test runners.","rationale":"Added negative boundary in draft-3.","schema_key":null},{"diff_id":"prd-diff-21","entity_id":"project::negative_boundary","aspect":"negative_boundary","verdict":"EQUIVALENT","expected_spec":"ABSENT in baseline","actual_spec":"Do not permit lock_v0 transitions when readiness_score \u003c 100 or blind_spots is non-empty, regardless of auto_approve, CLI flags, or human override payloads.","rationale":"Added negative boundary in draft-3.","schema_key":null}],"horizontal_diff_vs_prev":[{"diff_id":"prd-diff-1","entity_id":"project::positive_boundary","aspect":"positive_boundary","verdict":"EQUIVALENT","expected_spec":"ABSENT in draft-2","actual_spec":"Keep run_autopilot default allow_auto_git_init=True while keeping init_cmd default False, allow docs/*.md updates during finalize_docs, and rely on manual idempotent retries after push failures (bs-6).","rationale":"Added positive boundary in draft-3.","schema_key":null},{"diff_id":"prd-diff-2","entity_id":"project::positive_boundary","aspect":"positive_boundary","verdict":"EQUIVALENT","expected_spec":"ABSENT in draft-2","actual_spec":"Keep the single-shot ReviewPatchOutput contract in V0xStateMachine and document \u003e48KB PRDs under CLI argv limits as a known limitation (bs-1).","rationale":"Added positive boundary in draft-3.","schema_key":null},{"diff_id":"prd-diff-3","entity_id":"project::positive_boundary","aspect":"positive_boundary","verdict":"EQUIVALENT","expected_spec":"ABSENT in draft-2","actual_spec":"Keep zero-retry driver execution (permitting only HTTP 400/422 response_format degradation and CLI flag fallback) and route all schema/validation errors to V0xStateMachine._reject_dispatch (bs-2).","rationale":"Added positive boundary in draft-3.","schema_key":null},{"diff_id":"prd-diff-4","entity_id":"project::positive_boundary","aspect":"positive_boundary","verdict":"EQUIVALENT","expected_spec":"ABSENT in draft-2","actual_spec":"Maintain OS advisory locking on release_merge_to_target with single-repository sequential execution as an operational constraint, and use per-connection read-only SSE polling in V0xDashboardServer (bs-4).","rationale":"Added positive boundary in draft-3.","schema_key":null},{"diff_id":"prd-diff-5","entity_id":"project::positive_boundary","aspect":"positive_boundary","verdict":"EQUIVALENT","expected_spec":"ABSENT in draft-2","actual_spec":"Preserve environment-variable-only offline configuration hints and document silently dropping \u003e256KB files or \u003e50MB workspaces as known codebase limitations (bs-3).","rationale":"Added positive boundary in draft-3.","schema_key":null},{"diff_id":"prd-diff-6","entity_id":"project::positive_boundary","aspect":"positive_boundary","verdict":"EQUIVALENT","expected_spec":"ABSENT in draft-2","actual_spec":"Retain current privacy_scanner and git_publisher behavior as the codebase baseline with known limitations explicitly listed in audit reports (bs-5).","rationale":"Added positive boundary in draft-3.","schema_key":null},{"diff_id":"prd-diff-7","entity_id":"project::negative_boundary","aspect":"negative_boundary","verdict":"EQUIVALENT","expected_spec":"ABSENT in draft-2","actual_spec":"Do not add driver-level semantic or schema retries beyond HTTP 400/422 response_format degradation and CLI flag fallback; delegate all schema/validation failures to V0xStateMachine._reject_dispatch.","rationale":"Added negative boundary in draft-3.","schema_key":null}],"progress_fingerprint":"4823868248626f43c37dea447c90c08482bb61e7ee1407a9c6dc945877a46381","is_converged":false,"stagnation_detected":false,"alignment_score":0.0,"alignment_threshold":100.0,"adjacent_steady_state":false,"frozen_entity_ids":[],"frozen_module_ids":[],"vertical_field_diffs":[{"schema_key":"boundaries.negative_boundaries","module_id":null,"entity_id":"project::negative_boundary","field_name":"negative_boundaries","change_kind":"MODIFIED","verdict":"CONFLICT","base_value":"[]","current_value":"[\"Do not add driver-level semantic or schema retries beyond HTTP 400/422 response_format degradation and CLI flag fallback; delegate all schema/validation failures to V0xStateMachine._reject_dispatch.\",\"Do not add privacy-scan exemptions for secrets, private keys, connection strings, private IP literals, local absolute paths, emails, or personal identifiers in privacy_scanner or git_publisher; docs and fixtures must use placeholders (\u003cHOME_DIR\u003e, \u003cTOKEN\u003e, \u003cPRIVATE_IP\u003e).\",\"Do not add remote authentication, TLS termination, or multi-user hosting to V0xDashboardServer.\",\"Do not allow concurrent non-read-only dispatches targeting the same worktree_relpath, and do not merge final releases onto the target branch without holding the OS-level release advisory lock.\",\"Do not allow sandbox execution outside an active PENDING AGENT_3_TIERED_TESTER dispatch, nor allow sandbox or driver file operations to escape execution_workspace_relpath, traverse symlinks, or touch .git internals.\",\"Do not embed or depend on any vendor LLM SDK (such as openai, anthropic, google-genai, or langchain); external model calls must use stdlib urllib HTTP or shell=False local CLI subprocesses.\",\"Do not execute verification, build, or driver commands with shell=True, shell wrappers (sh, bash, dash, zsh, fish, ksh, csh, tcsh, cmd, powershell, pwsh, env, xargs, nohup), or unquoted shell metacharacters.\",\"Do not expose write, mutation, decision-submission, or artifact-upload routes on V0xDashboardServer; HTTP POST, PUT, DELETE, and PATCH must remain rejected with 405 Method Not Allowed.\",\"Do not install background daemons or edit user shell-profile files during v0x setup or skill_installer execution.\",\"Do not modify repository .gitignore files to ignore .v0x/ state (use \u003cgit-common-dir\u003e/info/exclude only), and do not allow patch deletion whitelists to delete required_static_assets or infra manifests.\",\"Do not perform force-pushes or remote Git history rewrites in git_publisher.\",\"Do not perform network requests or online package installs inside run_sandbox_command, including for custom .v0x-adapters.yaml test runners.\",\"Do not permit lock_v0 transitions when readiness_score \u003c 100 or blind_spots is non-empty, regardless of auto_approve, CLI flags, or human override payloads.\"]","requires_semantic_check":true},{"schema_key":"boundaries.positive_boundaries","module_id":null,"entity_id":"project::positive_boundary","field_name":"positive_boundaries","change_kind":"MODIFIED","verdict":"CONFLICT","base_value":"[\"Build repository-wide dual-tree ASTIndex with Pass-2 cross-file owner resolution, dual-view (direct and conservative) call graphs, Tarjan strongly connected components, contract hashes, and closure hashes.\",\"Enforce a 19-state SQLite WAL-backed V0xStateMachine with single-transaction BEGIN IMMEDIATE persistence, idempotent ACCEPTED dispatch replay, single-writer worktree serialization, and authoritative field locking via ProtocolBroker.\",\"Enforce five physical guard hooks (post_strip_syntax_hook, pre_test_slice_hook, post_patch_freeze_gate_hook, post_assembly_integrity_hook, pre_push_privacy_and_security_guard_hook) alongside 4D leak-free freeze-closure computation and dual-diff scoring.\",\"Execute cold-start SubAgentDispatchPackets through pluggable zero-LLM-SDK drivers (OpenAICompatHTTPDriver, LocalCLIDriver, DeterministicMockDriver) and autonomous run_autopilot with a strict 100/100 readiness_score and empty blind_spots lock_v0 gate.\",\"Expose a 13-command Typer CLI, a 7-tool stdio MCP server, non-destructive global/project Skill/MCP setup and teardown for Claude/Cursor/Codex, Jinja2 HTML audit reports with XSS-safe JSON embedding, and a strictly read-only HTTP+SSE dashboard server.\",\"Gate convergence with a dual-signal CircuitBreaker tracking exact pure-tree-hash oscillation, monotonic stage_rank plus progress_fingerprint stagnation, max_rounds, and max_retries.\",\"Isolate builds and patches in Git worktrees with 4-state change inspection, atomic reset, and OS-locked release-merge, and gate milestone commits/tags/pushes behind zero-exemption privacy scanning.\",\"Run verification commands in isolated OS-temp shell=False process-tree sandboxes emitting unforgeable SandboxExecutionReceipts and enforce 6-layer anti-fabrication verification in verify_tier_test_report.\",\"Strip workspaces deterministically into pure source, infra manifests, and runtime static assets while pruning cache/VCS directories, rejecting unsafe symlinks or non-UTF-8 source, detecting stub function bodies, and pruning unreachable private dead code.\",\"Support 8 canonical Tree-sitter LanguageAdapters (python, typescript, javascript, go, rust, java, c, cpp) plus .v0x-adapters.yaml extension/test-command overrides via AdapterRegistry for comment/docstring stripping, syntax validation, AST entity/call extraction, preamble/type-field hashing, skip-marker detection, and sandbox preparation.\"]","current_value":"[\"Build repository-wide dual-tree ASTIndex with Pass-2 cross-file owner resolution, dual-view (direct and conservative) call graphs, Tarjan strongly connected components, contract hashes, and closure hashes.\",\"Enforce a 19-state SQLite WAL-backed V0xStateMachine with single-transaction BEGIN IMMEDIATE persistence, idempotent ACCEPTED dispatch replay, single-writer worktree serialization, and authoritative field locking via ProtocolBroker.\",\"Enforce five physical guard hooks (post_strip_syntax_hook, pre_test_slice_hook, post_patch_freeze_gate_hook, post_assembly_integrity_hook, pre_push_privacy_and_security_guard_hook) alongside 4D leak-free freeze-closure computation and dual-diff scoring.\",\"Execute cold-start SubAgentDispatchPackets through pluggable zero-LLM-SDK drivers (OpenAICompatHTTPDriver, LocalCLIDriver, DeterministicMockDriver) and autonomous run_autopilot with a strict 100/100 readiness_score and empty blind_spots lock_v0 gate.\",\"Expose a 13-command Typer CLI, a 7-tool stdio MCP server, non-destructive global/project Skill/MCP setup and teardown for Claude/Cursor/Codex, Jinja2 HTML audit reports with XSS-safe JSON embedding, and a strictly read-only HTTP+SSE dashboard server.\",\"Gate convergence with a dual-signal CircuitBreaker tracking exact pure-tree-hash oscillation, monotonic stage_rank plus progress_fingerprint stagnation, max_rounds, and max_retries.\",\"Isolate builds and patches in Git worktrees with 4-state change inspection, atomic reset, and OS-locked release-merge, and gate milestone commits/tags/pushes behind zero-exemption privacy scanning.\",\"Keep run_autopilot default allow_auto_git_init=True while keeping init_cmd default False, allow docs/*.md updates during finalize_docs, and rely on manual idempotent retries after push failures (bs-6).\",\"Keep the single-shot ReviewPatchOutput contract in V0xStateMachine and document \u003e48KB PRDs under CLI argv limits as a known limitation (bs-1).\",\"Keep zero-retry driver execution (permitting only HTTP 400/422 response_format degradation and CLI flag fallback) and route all schema/validation errors to V0xStateMachine._reject_dispatch (bs-2).\",\"Maintain OS advisory locking on release_merge_to_target with single-repository sequential execution as an operational constraint, and use per-connection read-only SSE polling in V0xDashboardServer (bs-4).\",\"Preserve environment-variable-only offline configuration hints and document silently dropping \u003e256KB files or \u003e50MB workspaces as known codebase limitations (bs-3).\",\"Retain current privacy_scanner and git_publisher behavior as the codebase baseline with known limitations explicitly listed in audit reports (bs-5).\",\"Run verification commands in isolated OS-temp shell=False process-tree sandboxes emitting unforgeable SandboxExecutionReceipts and enforce 6-layer anti-fabrication verification in verify_tier_test_report.\",\"Strip workspaces deterministically into pure source, infra manifests, and runtime static assets while pruning cache/VCS directories, rejecting unsafe symlinks or non-UTF-8 source, detecting stub function bodies, and pruning unreachable private dead code.\",\"Support 8 canonical Tree-sitter LanguageAdapters (python, typescript, javascript, go, rust, java, c, cpp) plus .v0x-adapters.yaml extension/test-command overrides via AdapterRegistry for comment/docstring stripping, syntax validation, AST entity/call extraction, preamble/type-field hashing, skip-marker detection, and sandbox preparation.\"]","requires_semantic_check":true},{"schema_key":"modules[v0x/core/autopilot.py].functions[v0x/core/autopilot.py::run_autopilot].error_handling","module_id":"v0x/core/autopilot.py","entity_id":"v0x/core/autopilot.py::run_autopilot","field_name":"error_handling","change_kind":"MODIFIED","verdict":"CONFLICT","base_value":"[\"Validates max_steps via validate_max_steps (ValueError on non-positive); falls back to defaults on invalid interactive numeric input; records stop reasons in notes when paused or unresolved.\"]","current_value":"[\"Validates max_steps via validate_max_steps (ValueError on non-positive); parses interactive numeric hyperparameter inputs with fallback to defaults on invalid input; records stop reasons in notes when paused, unaligned, or max_steps-exhausted.\"]","requires_semantic_check":true},{"schema_key":"modules[v0x/core/autopilot.py].functions[v0x/core/autopilot.py::run_autopilot].outputs_contract","module_id":"v0x/core/autopilot.py","entity_id":"v0x/core/autopilot.py::run_autopilot","field_name":"outputs_contract","change_kind":"MODIFIED","verdict":"CONFLICT","base_value":"[\"Creates project_root if absent, executes state-machine loop, and returns AutopilotSummary with final state, metrics, artifact paths, and notes.\"]","current_value":"[\"Creates project_root if absent, executes state-machine loop, fails closed at AWAITING_HUMAN_REFINEMENT when auto_approve=True and \u003c100% aligned, and returns AutopilotSummary with final state, metrics, artifact paths, and stop-reason notes on non-COMPLETED stop.\"]","requires_semantic_check":true},{"schema_key":"modules[v0x/drivers/auto_driver.py].types[v0x/drivers/auto_driver.py::LocalCLIDriver].methods[v0x/drivers/auto_driver.py::LocalCLIDriver::execute_dispatch].error_handling","module_id":"v0x/drivers/auto_driver.py","entity_id":"v0x/drivers/auto_driver.py::LocalCLIDriver::execute_dispatch","field_name":"error_handling","change_kind":"MODIFIED","verdict":"CONFLICT","base_value":"[\"Catches SandboxError and feeds error JSON back to CLI up to _MAX_SANDBOX_TURNS\",\"Propagates DriverError from CLI invocation or escaping file ops\"]","current_value":"[\"Fails fast with DriverError on CLI invocation failures or escaping file ops without in-driver retry loops (routing schema/validation rejections through ProtocolBroker max_retries); catches SandboxError and feeds error JSON back up to _MAX_SANDBOX_TURNS.\"]","requires_semantic_check":true},{"schema_key":"modules[v0x/drivers/auto_driver.py].types[v0x/drivers/auto_driver.py::OpenAICompatHTTPDriver].methods[v0x/drivers/auto_driver.py::OpenAICompatHTTPDriver::execute_dispatch].error_handling","module_id":"v0x/drivers/auto_driver.py","entity_id":"v0x/drivers/auto_driver.py::OpenAICompatHTTPDriver::execute_dispatch","field_name":"error_handling","change_kind":"MODIFIED","verdict":"CONFLICT","base_value":"[\"Catches SandboxError and feeds error JSON back to the model up to _MAX_SANDBOX_TURNS\",\"Propagates DriverError from HTTP failures or escaping file ops\"]","current_value":"[\"Fails fast with DriverError on non-400/422 HTTP errors, network/socket failures, or escaping file ops without in-driver retry loops (routing schema/validation rejections through ProtocolBroker max_retries); catches SandboxError and feeds error JSON back up to _MAX_SANDBOX_TURNS.\"]","requires_semantic_check":true},{"schema_key":"modules[v0x/engines/test_runner.py].functions[v0x/engines/test_runner.py::run_sandbox_command].outputs_contract","module_id":"v0x/engines/test_runner.py","entity_id":"v0x/engines/test_runner.py::run_sandbox_command","field_name":"outputs_contract","change_kind":"MODIFIED","verdict":"CONFLICT","base_value":"[\"Returns SandboxExecutionReceipt containing exit status, timeout flag, excerpts, output SHA-256, referenced tokens, invocation presence, and skip/zero-test flags\"]","current_value":"[\"Applies the 50 MiB overlay subset copy guard (copying __init__.py, INFRA_MANIFEST_GLOBS, RUNTIME_STATIC_ASSET_GLOBS, and files \u003c= 256 KiB when pure_dir exceeds 50 MiB) and returns SandboxExecutionReceipt containing exit status, timeout flag, excerpts, output SHA-256, referenced tokens, invocation presence, and skip/zero-test flags.\"]","requires_semantic_check":true},{"schema_key":"modules[v0x/engines/web_server.py].types[v0x/engines/web_server.py::V0xDashboardServer].responsibility","module_id":"v0x/engines/web_server.py","entity_id":"v0x/engines/web_server.py::V0xDashboardServer","field_name":"responsibility","change_kind":"MODIFIED","verdict":"CONFLICT","base_value":"Manages lifecycle of the read-only ThreadingHTTPServer dashboard in either background-thread or blocking mode.","current_value":"Strictly read-only ThreadingHTTPServer exposing dashboard HTML, JSON state snapshots, per-client SSE polling streams, and validated audit/diff/mindmap HTML artifacts with loopback-default --host binding (127.0.0.1) and best-effort _published_audit_belongs_to_session regex verification.","requires_semantic_check":true},{"schema_key":"modules[v0x/infra/git_publisher.py].functions[v0x/infra/git_publisher.py::publish_milestone].outputs_contract","module_id":"v0x/infra/git_publisher.py","entity_id":"v0x/infra/git_publisher.py::publish_milestone","field_name":"outputs_contract","change_kind":"MODIFIED","verdict":"CONFLICT","base_value":"[\"Returns PrivacyScanReport when dry_run is True.\",\"Returns MilestonePublishRecord with commit SHA, sanitized remote URL, and test pass count on success.\"]","current_value":"[\"Returns PrivacyScanReport when dry_run is True.\",\"Returns MilestonePublishRecord with commit SHA, sanitized remote URL, and integer test pass count (0 when skipped/absent, 1 for unparsed non-pytest pass) on success; relies on manual idempotent re-run recovery without force-push on partial push failure.\"]","requires_semantic_check":true},{"schema_key":"modules[v0x/infra/worktree_manager.py].functions[v0x/infra/worktree_manager.py::release_merge_to_target].responsibility","module_id":"v0x/infra/worktree_manager.py","entity_id":"v0x/infra/worktree_manager.py::release_merge_to_target","field_name":"responsibility","change_kind":"MODIFIED","verdict":"CONFLICT","base_value":"Merges final_release_dir into target_branch via an advisory-locked temporary worktree after obsolete pruning, optional uv lock, and regression tests.","current_value":"Merges final_release_dir into target_branch via a blocking flock/msvcrt advisory-locked temporary worktree (single-session-per-repo sequential merge) after obsolete pruning, optional uv lock, and regression tests.","requires_semantic_check":true}],"horizontal_field_diffs":[{"schema_key":"boundaries.negative_boundaries","module_id":null,"entity_id":"project::negative_boundary","field_name":"negative_boundaries","change_kind":"MODIFIED","verdict":"CONFLICT","base_value":"[\"Do not add privacy-scan exemptions for secrets, private keys, connection strings, private IP literals, local absolute paths, emails, or personal identifiers in privacy_scanner or git_publisher; docs and fixtures must use placeholders (\u003cHOME_DIR\u003e, \u003cTOKEN\u003e, \u003cPRIVATE_IP\u003e).\",\"Do not add remote authentication, TLS termination, or multi-user hosting to V0xDashboardServer.\",\"Do not allow concurrent non-read-only dispatches targeting the same worktree_relpath, and do not merge final releases onto the target branch without holding the OS-level release advisory lock.\",\"Do not allow sandbox execution outside an active PENDING AGENT_3_TIERED_TESTER dispatch, nor allow sandbox or driver file operations to escape execution_workspace_relpath, traverse symlinks, or touch .git internals.\",\"Do not embed or depend on any vendor LLM SDK (such as openai, anthropic, google-genai, or langchain); external model calls must use stdlib urllib HTTP or shell=False local CLI subprocesses.\",\"Do not execute verification, build, or driver commands with shell=True, shell wrappers (sh, bash, dash, zsh, fish, ksh, csh, tcsh, cmd, powershell, pwsh, env, xargs, nohup), or unquoted shell metacharacters.\",\"Do not expose write, mutation, decision-submission, or artifact-upload routes on V0xDashboardServer; HTTP POST, PUT, DELETE, and PATCH must remain rejected with 405 Method Not Allowed.\",\"Do not install background daemons or edit user shell-profile files during v0x setup or skill_installer execution.\",\"Do not modify repository .gitignore files to ignore .v0x/ state (use \u003cgit-common-dir\u003e/info/exclude only), and do not allow patch deletion whitelists to delete required_static_assets or infra manifests.\",\"Do not perform force-pushes or remote Git history rewrites in git_publisher.\",\"Do not perform network requests or online package installs inside run_sandbox_command, including for custom .v0x-adapters.yaml test runners.\",\"Do not permit lock_v0 transitions when readiness_score \u003c 100 or blind_spots is non-empty, regardless of auto_approve, CLI flags, or human override payloads.\"]","current_value":"[\"Do not add driver-level semantic or schema retries beyond HTTP 400/422 response_format degradation and CLI flag fallback; delegate all schema/validation failures to V0xStateMachine._reject_dispatch.\",\"Do not add privacy-scan exemptions for secrets, private keys, connection strings, private IP literals, local absolute paths, emails, or personal identifiers in privacy_scanner or git_publisher; docs and fixtures must use placeholders (\u003cHOME_DIR\u003e, \u003cTOKEN\u003e, \u003cPRIVATE_IP\u003e).\",\"Do not add remote authentication, TLS termination, or multi-user hosting to V0xDashboardServer.\",\"Do not allow concurrent non-read-only dispatches targeting the same worktree_relpath, and do not merge final releases onto the target branch without holding the OS-level release advisory lock.\",\"Do not allow sandbox execution outside an active PENDING AGENT_3_TIERED_TESTER dispatch, nor allow sandbox or driver file operations to escape execution_workspace_relpath, traverse symlinks, or touch .git internals.\",\"Do not embed or depend on any vendor LLM SDK (such as openai, anthropic, google-genai, or langchain); external model calls must use stdlib urllib HTTP or shell=False local CLI subprocesses.\",\"Do not execute verification, build, or driver commands with shell=True, shell wrappers (sh, bash, dash, zsh, fish, ksh, csh, tcsh, cmd, powershell, pwsh, env, xargs, nohup), or unquoted shell metacharacters.\",\"Do not expose write, mutation, decision-submission, or artifact-upload routes on V0xDashboardServer; HTTP POST, PUT, DELETE, and PATCH must remain rejected with 405 Method Not Allowed.\",\"Do not install background daemons or edit user shell-profile files during v0x setup or skill_installer execution.\",\"Do not modify repository .gitignore files to ignore .v0x/ state (use \u003cgit-common-dir\u003e/info/exclude only), and do not allow patch deletion whitelists to delete required_static_assets or infra manifests.\",\"Do not perform force-pushes or remote Git history rewrites in git_publisher.\",\"Do not perform network requests or online package installs inside run_sandbox_command, including for custom .v0x-adapters.yaml test runners.\",\"Do not permit lock_v0 transitions when readiness_score \u003c 100 or blind_spots is non-empty, regardless of auto_approve, CLI flags, or human override payloads.\"]","requires_semantic_check":true},{"schema_key":"boundaries.positive_boundaries","module_id":null,"entity_id":"project::positive_boundary","field_name":"positive_boundaries","change_kind":"MODIFIED","verdict":"CONFLICT","base_value":"[\"Build repository-wide dual-tree ASTIndex with Pass-2 cross-file owner resolution, dual-view (direct and conservative) call graphs, Tarjan strongly connected components, contract hashes, and closure hashes.\",\"Enforce a 19-state SQLite WAL-backed V0xStateMachine with single-transaction BEGIN IMMEDIATE persistence, idempotent ACCEPTED dispatch replay, single-writer worktree serialization, and authoritative field locking via ProtocolBroker.\",\"Enforce five physical guard hooks (post_strip_syntax_hook, pre_test_slice_hook, post_patch_freeze_gate_hook, post_assembly_integrity_hook, pre_push_privacy_and_security_guard_hook) alongside 4D leak-free freeze-closure computation and dual-diff scoring.\",\"Execute cold-start SubAgentDispatchPackets through pluggable zero-LLM-SDK drivers (OpenAICompatHTTPDriver, LocalCLIDriver, DeterministicMockDriver) and autonomous run_autopilot with a strict 100/100 readiness_score and empty blind_spots lock_v0 gate.\",\"Expose a 13-command Typer CLI, a 7-tool stdio MCP server, non-destructive global/project Skill/MCP setup and teardown for Claude/Cursor/Codex, Jinja2 HTML audit reports with XSS-safe JSON embedding, and a strictly read-only HTTP+SSE dashboard server.\",\"Gate convergence with a dual-signal CircuitBreaker tracking exact pure-tree-hash oscillation, monotonic stage_rank plus progress_fingerprint stagnation, max_rounds, and max_retries.\",\"Isolate builds and patches in Git worktrees with 4-state change inspection, atomic reset, and OS-locked release-merge, and gate milestone commits/tags/pushes behind zero-exemption privacy scanning.\",\"Run verification commands in isolated OS-temp shell=False process-tree sandboxes emitting unforgeable SandboxExecutionReceipts and enforce 6-layer anti-fabrication verification in verify_tier_test_report.\",\"Strip workspaces deterministically into pure source, infra manifests, and runtime static assets while pruning cache/VCS directories, rejecting unsafe symlinks or non-UTF-8 source, detecting stub function bodies, and pruning unreachable private dead code.\",\"Support 8 canonical Tree-sitter LanguageAdapters (python, typescript, javascript, go, rust, java, c, cpp) plus .v0x-adapters.yaml extension/test-command overrides via AdapterRegistry for comment/docstring stripping, syntax validation, AST entity/call extraction, preamble/type-field hashing, skip-marker detection, and sandbox preparation.\"]","current_value":"[\"Build repository-wide dual-tree ASTIndex with Pass-2 cross-file owner resolution, dual-view (direct and conservative) call graphs, Tarjan strongly connected components, contract hashes, and closure hashes.\",\"Enforce a 19-state SQLite WAL-backed V0xStateMachine with single-transaction BEGIN IMMEDIATE persistence, idempotent ACCEPTED dispatch replay, single-writer worktree serialization, and authoritative field locking via ProtocolBroker.\",\"Enforce five physical guard hooks (post_strip_syntax_hook, pre_test_slice_hook, post_patch_freeze_gate_hook, post_assembly_integrity_hook, pre_push_privacy_and_security_guard_hook) alongside 4D leak-free freeze-closure computation and dual-diff scoring.\",\"Execute cold-start SubAgentDispatchPackets through pluggable zero-LLM-SDK drivers (OpenAICompatHTTPDriver, LocalCLIDriver, DeterministicMockDriver) and autonomous run_autopilot with a strict 100/100 readiness_score and empty blind_spots lock_v0 gate.\",\"Expose a 13-command Typer CLI, a 7-tool stdio MCP server, non-destructive global/project Skill/MCP setup and teardown for Claude/Cursor/Codex, Jinja2 HTML audit reports with XSS-safe JSON embedding, and a strictly read-only HTTP+SSE dashboard server.\",\"Gate convergence with a dual-signal CircuitBreaker tracking exact pure-tree-hash oscillation, monotonic stage_rank plus progress_fingerprint stagnation, max_rounds, and max_retries.\",\"Isolate builds and patches in Git worktrees with 4-state change inspection, atomic reset, and OS-locked release-merge, and gate milestone commits/tags/pushes behind zero-exemption privacy scanning.\",\"Keep run_autopilot default allow_auto_git_init=True while keeping init_cmd default False, allow docs/*.md updates during finalize_docs, and rely on manual idempotent retries after push failures (bs-6).\",\"Keep the single-shot ReviewPatchOutput contract in V0xStateMachine and document \u003e48KB PRDs under CLI argv limits as a known limitation (bs-1).\",\"Keep zero-retry driver execution (permitting only HTTP 400/422 response_format degradation and CLI flag fallback) and route all schema/validation errors to V0xStateMachine._reject_dispatch (bs-2).\",\"Maintain OS advisory locking on release_merge_to_target with single-repository sequential execution as an operational constraint, and use per-connection read-only SSE polling in V0xDashboardServer (bs-4).\",\"Preserve environment-variable-only offline configuration hints and document silently dropping \u003e256KB files or \u003e50MB workspaces as known codebase limitations (bs-3).\",\"Retain current privacy_scanner and git_publisher behavior as the codebase baseline with known limitations explicitly listed in audit reports (bs-5).\",\"Run verification commands in isolated OS-temp shell=False process-tree sandboxes emitting unforgeable SandboxExecutionReceipts and enforce 6-layer anti-fabrication verification in verify_tier_test_report.\",\"Strip workspaces deterministically into pure source, infra manifests, and runtime static assets while pruning cache/VCS directories, rejecting unsafe symlinks or non-UTF-8 source, detecting stub function bodies, and pruning unreachable private dead code.\",\"Support 8 canonical Tree-sitter LanguageAdapters (python, typescript, javascript, go, rust, java, c, cpp) plus .v0x-adapters.yaml extension/test-command overrides via AdapterRegistry for comment/docstring stripping, syntax validation, AST entity/call extraction, preamble/type-field hashing, skip-marker detection, and sandbox preparation.\"]","requires_semantic_check":true}],"field_alignment_stats":{"total_keys":4386,"matched_keys":4376,"added_keys":0,"removed_keys":0,"modified_keys":10,"field_alignment_percent":99.77}}</script>
+  <script>
+    (function () {
+      const I18N = {
+        en: {
+          docTitle: "V0x Dual-Diff Report",
+          titlePrefix: "V0x Dual-Diff · Round ",
+          phasePre: "Upper-Half PRD Refinement",
+          phasePost: "Lower-Half Code Convergence",
+          stageRank: "Stage Rank",
+          converged: "CONVERGED",
+          fastFail: "FAST-FAIL",
+          stagnation: "STAGNATION",
+          steadyState: "STEADY STATE",
+          alignment: "Alignment",
+          frozenMods: "Frozen Modules",
+          anchor: "Anchor",
+          prev: "Prev",
+          current: "Current",
+          fingerprint: "Fingerprint",
+          fastFailTitle: "Fast-Fail Diagnostics",
+          failedTier: "Failed Tier",
+          failedEntities: "Failed Entities",
+          verticalDiff: "Vertical Diff",
+          horizontalDiff: "Horizontal Diff",
+          fieldStatsTitle: "Schema Field-Level Alignment",
+          verticalFieldDiff: "Schema Key-Level Diff",
+          horizontalFieldDiff: "Schema Key-Level Diff",
+          alignedKeys: "Aligned Keys",
+          addedLabel: "Added",
+          modifiedLabel: "Modified",
+          removedLabel: "Removed",
+          vs: "vs",
+          zeroDiffs: "Zero differences.",
+          expected: "Expected",
+          actual: "Actual",
+          rationale: "Rationale",
+          verdictLabels: {
+            MISSING: "MISSING",
+            CONFLICT: "CONFLICT",
+            REDUNDANT: "REDUNDANT",
+            EQUIVALENT: "EQUIVALENT"
+          }
+        },
+        zh: {
+          docTitle: "V0x 双栏演进差异报告",
+          titlePrefix: "V0x 双栏差异 · 第 ",
+          titleRoundSuffix: " 轮",
+          phasePre: "第一层 · 需求精炼",
+          phasePost: "第二层 · 代码收敛",
+          stageRank: "阶段进度",
+          converged: "已收敛",
+          fastFail: "快速失败",
+          stagnation: "检测到停滞",
+          steadyState: "相邻稳态",
+          alignment: "对齐度",
+          frozenMods: "冻结模块",
+          anchor: "锚点版本",
+          prev: "上一轮",
+          current: "当前版本",
+          fingerprint: "进度指纹",
+          fastFailTitle: "快速失败诊断",
+          failedTier: "失败层级",
+          failedEntities: "失败实体",
+          verticalDiff: "纵向差异",
+          horizontalDiff: "横向差异",
+          fieldStatsTitle: "Schema 字段级对齐统计",
+          verticalFieldDiff: "Schema 键级纵向差异",
+          horizontalFieldDiff: "Schema 键级横向差异",
+          alignedKeys: "已对齐键",
+          addedLabel: "新增",
+          modifiedLabel: "修改",
+          removedLabel: "删除",
+          vs: "对比",
+          zeroDiffs: "零差异。",
+          expected: "期望契约",
+          actual: "实际实现",
+          rationale: "判定依据",
+          verdictLabels: {
+            MISSING: "缺失 MISSING",
+            CONFLICT: "冲突 CONFLICT",
+            REDUNDANT: "冗余 REDUNDANT",
+            EQUIVALENT: "等价 EQUIVALENT"
+          }
+        }
+      };
+
+      function detectInitialLang() {
+        try {
+          const qp = new URLSearchParams(window.location.search).get("lang");
+          if (qp === "zh" || qp === "en") return qp;
+        } catch (_) {}
+        try {
+          const saved = window.localStorage.getItem("v0x_ui_lang");
+          if (saved === "zh" || saved === "en") return saved;
+        } catch (_) {}
+        const nav = (navigator.language || "").toLowerCase();
+        return nav.startsWith("zh") ? "zh" : "en";
+      }
+
+      let currentLang = detectInitialLang();
+      const dataEl = document.getElementById("v0x-dual-diff-data");
+      const data = JSON.parse(dataEl.textContent || "{}");
+
+      function t(key) {
+        return (I18N[currentLang] && I18N[currentLang][key]) || I18N.en[key] || key;
+      }
+
+      function formatPhase(phase) {
+        if (phase === "pre_v0_refinement") return t("phasePre");
+        if (phase === "post_v0_convergence") return t("phasePost");
+        return String(phase || "");
+      }
+
+      function renderDiffList(containerId, items) {
+        const root = document.getElementById(containerId);
+        root.textContent = "";
+        if (!items || items.length === 0) {
+          const em = document.createElement("div");
+          em.className = "empty";
+          em.textContent = t("zeroDiffs");
+          root.appendChild(em);
+          return;
+        }
+        const vMap = t("verdictLabels");
+        for (const item of items) {
+          const box = document.createElement("div");
+          box.className = "diff-item";
+
+          const head = document.createElement("div");
+          head.className = "diff-head";
+
+          const ent = document.createElement("span");
+          ent.textContent = String(item.entity_id || "") + " [" + String(item.aspect || "") + "]";
+
+          const v = document.createElement("span");
+          const rawV = String(item.verdict || "");
+          v.className = "verdict " + rawV;
+          v.textContent = (vMap && vMap[rawV]) ? vMap[rawV] : rawV;
+
+          head.appendChild(ent);
+          head.appendChild(v);
+          box.appendChild(head);
+
+          const detail = document.createElement("div");
+          detail.className = "diff-detail";
+          detail.textContent =
+            t("expected") + ": " + String(item.expected_spec || "") +
+            "\n" + t("actual") + ": " + String(item.actual_spec || "") +
+            "\n" + t("rationale") + ": " + String(item.rationale || "");
+          box.appendChild(detail);
+          root.appendChild(box);
+        }
+      }
+
+      function renderAll() {
+        document.documentElement.lang = currentLang === "zh" ? "zh-CN" : "en";
+        document.title = t("docTitle");
+        document.getElementById("lang-en").classList.toggle("active", currentLang === "en");
+        document.getElementById("lang-zh").classList.toggle("active", currentLang === "zh");
+
+        const titleEl = document.getElementById("report-title");
+        const roundStr = String(data.round_num ?? 0) + (currentLang === "zh" ? I18N.zh.titleRoundSuffix : "");
+        titleEl.textContent = t("titlePrefix") + roundStr + " (" + formatPhase(data.phase) + ")";
+
+        const badgesEl = document.getElementById("status-badges");
+        badgesEl.textContent = "";
+        function addBadge(label, cls) {
+          const sp = document.createElement("span");
+          sp.className = "badge" + (cls ? " " + cls : "");
+          sp.textContent = label;
+          sp.style.marginLeft = "6px";
+          badgesEl.appendChild(sp);
+        }
+        addBadge(t("stageRank") + " " + String(data.stage_rank ?? 0) + "/7", "");
+        if (data.phase === "post_v0_convergence" && data.alignment_score !== undefined) {
+          addBadge(
+            t("alignment") + " " + Number(data.alignment_score).toFixed(1) + "% / θ=" + Number(data.alignment_threshold ?? 100).toFixed(0) + "%",
+            Number(data.alignment_score) >= Number(data.alignment_threshold ?? 100) ? "ok" : "warn"
+          );
+        }
+        if (data.adjacent_steady_state) addBadge(t("steadyState"), "ok");
+        if (data.is_converged) addBadge(t("converged"), "ok");
+        if (data.fast_fail_triggered) addBadge(t("fastFail"), "err");
+        if (data.stagnation_detected) addBadge(t("stagnation"), "warn");
+
+        const metaEl = document.getElementById("meta-line");
+        const frozenList = Array.isArray(data.frozen_module_ids) ? data.frozen_module_ids : [];
+        const frozenPart = frozenList.length > 0 ? " | " + t("frozenMods") + ": " + frozenList.join(", ") : "";
+        metaEl.textContent =
+          t("anchor") + ": " + String(data.anchor_version_tag || "") +
+          " | " + t("prev") + ": " + String(data.prev_version_tag || "") +
+          " | " + t("current") + ": " + String(data.current_version_tag || "") +
+          " | " + t("fingerprint") + ": " + String(data.progress_fingerprint || "").slice(0, 12) +
+          frozenPart;
+
+        if (data.raw_prompt_banner) {
+          const bannerEl = document.getElementById("raw-banner");
+          bannerEl.style.display = "block";
+          bannerEl.textContent = String(data.raw_prompt_banner);
+        }
+
+        const ffCard = document.getElementById("fast-fail-card");
+        const ffBody = document.getElementById("fast-fail-body");
+        document.getElementById("fast-fail-title").textContent = t("fastFailTitle");
+        ffBody.textContent = "";
+        if (data.fast_fail_triggered || (data.failed_entity_ids && data.failed_entity_ids.length > 0)) {
+          ffCard.style.display = "block";
+          const p = document.createElement("div");
+          p.className = "diff-detail";
+          p.textContent =
+            t("failedTier") + ": " + String(data.failed_tier || "PRECHECK") +
+            "\n" + t("failedEntities") + ": " + (data.failed_entity_ids || []).join(", ");
+          ffBody.appendChild(p);
+        } else {
+          ffCard.style.display = "none";
+        }
+
+        document.getElementById("vertical-title").textContent =
+          t("verticalDiff") + " (" + String(data.current_version_tag || "") + " " + t("vs") + " " + String(data.anchor_version_tag || "") + ")";
+        document.getElementById("horizontal-title").textContent =
+          t("horizontalDiff") + " (" + String(data.current_version_tag || "") + " " + t("vs") + " " + String(data.prev_version_tag || "") + ")";
+
+        renderDiffList("vertical-list", data.vertical_diff_vs_anchor || []);
+        renderDiffList("horizontal-list", data.horizontal_diff_vs_prev || []);
+
+        function renderFieldDiffList(containerId, items) {
+          const root = document.getElementById(containerId);
+          root.textContent = "";
+          if (!items || items.length === 0) {
+            const p = document.createElement("div");
+            p.className = "empty";
+            p.textContent = t("zeroDiffs");
+            root.appendChild(p);
+            return;
+          }
+          for (const item of items) {
+            const box = document.createElement("div");
+            box.className = "diff-item";
+            const head = document.createElement("div");
+            head.className = "diff-head";
+            const ent = document.createElement("span");
+            ent.textContent = String(item.schema_key || item.entity_id || "");
+            const v = document.createElement("span");
+            const rawV = String(item.verdict || "");
+            v.className = "verdict " + rawV;
+            v.textContent = String(item.change_kind || rawV);
+            head.appendChild(ent);
+            head.appendChild(v);
+            box.appendChild(head);
+            const detail = document.createElement("div");
+            detail.className = "diff-detail";
+            detail.textContent =
+              t("expected") + ": " + String(item.base_value || "") +
+              "\n" + t("actual") + ": " + String(item.current_value || "");
+            box.appendChild(detail);
+            root.appendChild(box);
+          }
+        }
+
+        const fStatsCard = document.getElementById("field-stats-card");
+        const fStatsBody = document.getElementById("field-stats-body");
+        document.getElementById("field-stats-title").textContent = t("fieldStatsTitle");
+        if (data.field_alignment_stats) {
+          const fs = data.field_alignment_stats;
+          fStatsCard.style.display = "block";
+          fStatsBody.textContent =
+            t("alignedKeys") + ": " + String(fs.matched_keys) + "/" + String(fs.total_keys) +
+            " (" + Number(fs.field_alignment_percent || 0).toFixed(1) + "%)" +
+            " | +" + t("addedLabel") + ": " + String(fs.added_keys) +
+            " | ~" + t("modifiedLabel") + ": " + String(fs.modified_keys) +
+            " | -" + t("removedLabel") + ": " + String(fs.removed_keys);
+        } else {
+          fStatsCard.style.display = "none";
+        }
+
+        const vFields = data.vertical_field_diffs || [];
+        const hFields = data.horizontal_field_diffs || [];
+        const fGrid = document.getElementById("field-diff-grid");
+        if (vFields.length > 0 || hFields.length > 0 || data.field_alignment_stats) {
+          fGrid.style.display = "grid";
+          document.getElementById("vertical-field-title").textContent =
+            t("verticalFieldDiff") + " (" + String(data.current_version_tag || "") + " " + t("vs") + " " + String(data.anchor_version_tag || "") + ")";
+          document.getElementById("horizontal-field-title").textContent =
+            t("horizontalFieldDiff") + " (" + String(data.current_version_tag || "") + " " + t("vs") + " " + String(data.prev_version_tag || "") + ")";
+          renderFieldDiffList("vertical-field-list", vFields);
+          renderFieldDiffList("horizontal-field-list", hFields);
+        } else {
+          fGrid.style.display = "none";
+        }
+      }
+
+      function setLang(lang, notifyParent) {
+        if (lang !== "en" && lang !== "zh") return;
+        currentLang = lang;
+        try { window.localStorage.setItem("v0x_ui_lang", lang); } catch (_) {}
+        try {
+          const u = new URL(window.location.href);
+          if (u.searchParams.has("lang")) {
+            u.searchParams.set("lang", lang);
+            window.history.replaceState(null, "", u.toString());
+          }
+        } catch (_) {}
+        renderAll();
+        if (notifyParent && window.parent && window.parent !== window) {
+          try { window.parent.postMessage({ type: "v0x:lang-changed", lang: lang }, "*"); } catch (_) {}
+        }
+      }
+
+      document.getElementById("lang-en").addEventListener("click", function () { setLang("en", true); });
+      document.getElementById("lang-zh").addEventListener("click", function () { setLang("zh", true); });
+      window.addEventListener("message", function (ev) {
+        if (ev && ev.data && ev.data.type === "v0x:set-lang") {
+          setLang(ev.data.lang, false);
+        }
+      });
+
+      renderAll();
+    })();
+  </script>
+</body>
+</html>

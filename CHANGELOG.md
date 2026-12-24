@@ -5,6 +5,23 @@ All notable changes to **V0x** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Unified Canonical PRD Schema (`1.0`) & Key-Level Dual Diff**: Enforced shared JSON Schema validation (`get_canonical_prd_json_schema`, `validate_prd_against_canonical_schema`), deterministic key flattening (`flatten_prd_to_schema_keys`), key-level dual diffs (`compute_schema_field_diffs`), `PatchWorkOrder.field_diffs`, and schema key statistics rendered in `dual_diff_report.html`.
+- **Configurable Convergence Hyperparameters**: Added `SessionHyperparams` (`--theta`/`--alignment-threshold`, `--max-rounds`, `--stagnation-limit`, `--freeze-rounds`), interactive CLI hyperparameter prompts, and pre-lock `v0_prd_mindmap.html` confirmation gate.
+- **Hardened Context Isolation & Pure-Code Purification**: Enforced cold-start `cwd`/memory isolation in `LocalCLIDriver`, `pure-baseline` worktree synchronization, `RUNTIME_CONTRACT_GLOBS` preservation, conservative dead private code pruning, Protocol-aware stub detection, 3-window 5-tier testing (`5A_UNIT_TYPE`, `5B_MODULE_FLOW`, `5C_BLACKBOX_E2E`), 2-round module freeze, `git diff` + 1-hop incremental reversing with full blind calibration, and `tests_v0x/` archiving.
+- **Full Traceability & Project Hydration**: Added AST `local_variable` mindmap leaf nodes, `schema_key` metadata, chunked `AGENT_5_SEMANTIC_JUDGE` batch aggregation, persisted/published `prd_schema.json`/`prd_v0.json`/`prd_vn.json`, and companion engineering docs (`docs/ARCHITECTURE.md`, `docs/DEPLOYMENT.md`).
+
+### Fixed
+
+- Fixed false-positive stub detection on `typing.Protocol` methods (`python.py`, `code_stripper.py`).
+- Fixed false-positive dead-code deletion of decorated, module-called, callback, cross-file, and private-method-called helpers (`code_stripper.py`).
+- Fixed `AGENT_4` `incremental_merge` fall-through rejection (`state_machine.py`).
+- Aligned brownfield `init_session` dead-code pruning with convergence Round 1 and scoped Hook 2 patch allowlists to failing modules (`state_machine.py`).
+- Exempted live private base classes, framework hook overrides, callbacks, and referenced helpers from false-positive `REDUNDANT` structural diffs (`diff_engine.py`).
+
 ## [0.1.0] - 2026-12-19
 
 First public release of **V0x**, a universal, language-agnostic, zero-LLM-SDK deterministic AI engineering harness delivered as an MCP Server, Agent Skill, and one-command autonomous CLI.
