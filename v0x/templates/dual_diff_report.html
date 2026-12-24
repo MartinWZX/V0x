@@ -224,6 +224,7 @@
           verticalFieldDiff: "Schema Key-Level Diff",
           horizontalFieldDiff: "Schema Key-Level Diff",
           alignedKeys: "Aligned Keys",
+          semEquivLabel: "Semantic Equivalent",
           addedLabel: "Added",
           modifiedLabel: "Modified",
           removedLabel: "Removed",
@@ -265,6 +266,7 @@
           verticalFieldDiff: "Schema 键级纵向差异",
           horizontalFieldDiff: "Schema 键级横向差异",
           alignedKeys: "已对齐键",
+          semEquivLabel: "语义等价裁决",
           addedLabel: "新增",
           modifiedLabel: "修改",
           removedLabel: "删除",
@@ -461,9 +463,13 @@
         if (data.field_alignment_stats) {
           const fs = data.field_alignment_stats;
           fStatsCard.style.display = "block";
+          const semPart = fs.semantically_equivalent_keys > 0
+            ? " | " + t("semEquivLabel") + ": " + String(fs.semantically_equivalent_keys)
+            : "";
           fStatsBody.textContent =
             t("alignedKeys") + ": " + String(fs.matched_keys) + "/" + String(fs.total_keys) +
             " (" + Number(fs.field_alignment_percent || 0).toFixed(1) + "%)" +
+            semPart +
             " | +" + t("addedLabel") + ": " + String(fs.added_keys) +
             " | ~" + t("modifiedLabel") + ": " + String(fs.modified_keys) +
             " | -" + t("removedLabel") + ": " + String(fs.removed_keys);

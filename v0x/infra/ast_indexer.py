@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-import hashlib
-import json
 import os
 from pathlib import Path
 from typing import Any, Sequence
@@ -22,10 +20,7 @@ from v0x.adapters.treesitter_adapter import (
     sha256_text,
 )
 from v0x.core.schemas import (
-    CrossModuleFlowSpec,
     EntityFingerprint,
-    PRDSpec,
-    TestTier,
     extract_base_symbol_name,
 )
 from v0x.infra.code_stripper import PRUNED_DIR_NAMES
@@ -572,90 +567,6 @@ def index_repository_ast(
     return index
 
 
-def compute_tier_closure_hash(
-    tier: TestTier,
-    target_id: str,
-    ast_index: ASTIndex,
-    *,
-    flow: CrossModuleFlowSpec | None = None,
-    pure_tree_hash: str = "",
-    functional_assets_hash: str = "",
-) -> str:
-    """Compute closed-form closure_hash for any of the 5 test tiers (T1..T5)."""
-    if tier in (TestTier.T1_FUNCTION, TestTier.T2_TYPE_CONTAINER, TestTier.T4_MODULE):
-        ent = ast_index.entities.get(target_id)
-        if ent is not None:
-            return ent.closure_hash
-        return sha256_text(f"{tier.value}:MISSING:{target_id}")
-    if tier == TestTier.T3_CROSS_MODULE:
-        if flow is None:
-            return sha256_text(f"T3:NO_FLOW:{target_id}")
-        parts = [
-            f"{mid}:{ast_index.entities[mid].closure_hash if mid in ast_index.entities else 'MISSING'}"
-            for mid in flow.ordered_modules
-        ]
-        return sha256_text(f"T3:{flow.flow_id}|" + "->".join(parts))
-    # T5_PROJECT_E2E
-    all_mod_closures = sorted(
-        f"{eid}:{fp.closure_hash}"
-        for eid, fp in ast_index.entities.items()
-        if fp.entity_type == "module" and not fp.is_empty_package_marker
-    )
-    return sha256_text(
-        f"T5:{target_id}|{pure_tree_hash}|{functional_assets_hash}|" + ",".join(all_mod_closures)
-    )
-
-
-def compute_contract_hash(tier: TestTier, target_id: str, v0_prd: PRDSpec) -> str:
-    """Compute canonical contract_hash for a given tier & target from the locked v0 PRDSpec."""
-    payload: Any = None
-    if tier == TestTier.T1_FUNCTION:
-        for mod in v0_prd.modules:
-            for fn in mod.functions:
-                if fn.entity_id == target_id:
-                    payload = fn.model_dump(mode="json")
-                    break
-            if payload is not None:
-                break
-            for tc in mod.types:
-                for m in tc.methods:
-                    if m.entity_id == target_id:
-                        payload = m.model_dump(mode="json")
-                        break
-                if payload is not None:
-                    break
-    elif tier == TestTier.T2_TYPE_CONTAINER:
-        for mod in v0_prd.modules:
-            for tc in mod.types:
-                if tc.entity_id == target_id:
-                    payload = tc.model_dump(mode="json")
-                    break
-            if payload is not None:
-                break
-    elif tier == TestTier.T3_CROSS_MODULE:
-        flow_id = target_id[len("flow::") :] if target_id.startswith("flow::") else target_id
-        for flow in v0_prd.cross_module_flows:
-            if flow.flow_id == flow_id:
-                payload = flow.model_dump(mode="json")
-                break
-    elif tier == TestTier.T4_MODULE:
-        for mod in v0_prd.modules:
-            if mod.entity_id == target_id:
-                payload = mod.model_dump(mode="json")
-                break
-    else:  # T5_PROJECT_E2E
-        payload = {
-            "project_name": v0_prd.project_name,
-            "business_goal": v0_prd.business_goal,
-            "boundaries": v0_prd.boundaries.model_dump(mode="json"),
-            "e2e_acceptance_scenarios": v0_prd.e2e_acceptance_scenarios,
-            "required_static_assets": v0_prd.required_static_assets,
-        }
-
-    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-    return hashlib.sha256(f"{tier.value}:{target_id}:{canonical}".encode("utf-8")).hexdigest()
-
-
 def collect_1hop_neighbor_contracts(
     target_modules: Sequence[str],
     ast_index: ASTIndex,
@@ -795,17 +706,37 @@ def build_module_slice_bundle(
     }
 
 
+def _looks_like_test_path(relpath: str) -> bool:
+    norm = relpath.replace("\\", "/")
+    parts = norm.split("/")
+    base = parts[-1].lower()
+    if any(seg in ("tests", "test", "__tests__", "tests_v0x") for seg in parts[:-1]):
+        return True
+    return (
+        base == "conftest.py"
+        or base.startswith("test_")
+        or "_test." in base
+        or ".test." in base
+        or ".spec." in base
+        or base.endswith("test.java")
+        or base.endswith("tests.java")
+    )
+
+
 def compute_changed_modules_since(
     repo_root: Path,
     since_ref: str,
     ast_index: ASTIndex,
+    *,
+    registry: AdapterRegistry | None = None,
 ) -> dict[str, Any]:
-    """Compute changed source modules since a git ref and their 1-hop impacted neighbors."""
+    """Compute added, modified, and deleted source modules since a git ref plus 1-hop impacted neighbors."""
     import subprocess
 
     resolved_root = Path(repo_root).resolve(strict=False)
+    reg = registry or AdapterRegistry(resolved_root)
     proc = subprocess.run(
-        ["git", "-c", "core.quotepath=false", "diff", "--name-only", since_ref, "--"],
+        ["git", "-c", "core.quotepath=false", "diff", "--name-status", "--no-renames", since_ref, "--"],
         cwd=str(resolved_root),
         capture_output=True,
         encoding="utf-8",
@@ -815,9 +746,35 @@ def compute_changed_modules_since(
     if proc.returncode != 0:
         raise RuntimeError(f"git diff failed for ref {since_ref!r}: {proc.stderr.strip()}")
 
-    raw_changed = sorted({ln.strip().replace("\\", "/") for ln in proc.stdout.splitlines() if ln.strip()})
+    raw_changed: set[str] = set()
+    added_modules: set[str] = set()
+    modified_modules: set[str] = set()
+    deleted_modules: set[str] = set()
     known_sources = set(ast_index.source_files)
-    changed_modules = sorted(p for p in raw_changed if p in known_sources and p not in ast_index.empty_package_markers)
+
+    for line in proc.stdout.splitlines():
+        if not line.strip() or "\t" not in line:
+            continue
+        status_raw, rel_raw = line.split("\t", 1)
+        status = status_raw.strip()
+        rel = rel_raw.strip().replace("\\", "/")
+        if not rel:
+            continue
+        raw_changed.add(rel)
+        if status.startswith("D"):
+            if (
+                rel not in known_sources
+                and not _looks_like_test_path(rel)
+                and reg.resolve_for_file(rel) is not None
+            ):
+                deleted_modules.add(rel)
+        elif rel in known_sources and rel not in ast_index.empty_package_markers:
+            if status.startswith("A"):
+                added_modules.add(rel)
+            else:
+                modified_modules.add(rel)
+
+    changed_modules = sorted(added_modules | modified_modules)
 
     impacted_1hop: set[str] = set()
     for mid in changed_modules:
@@ -825,12 +782,26 @@ def compute_changed_modules_since(
     for mod, deps in ast_index.module_dependencies.items():
         if deps & set(changed_modules):
             impacted_1hop.add(mod)
+
+    # Include active modules that still import any deleted module
+    if deleted_modules:
+        expanded_set = known_sources | deleted_modules
+        for mod, preamble in ast_index.module_preambles.items():
+            if mod in ast_index.empty_package_markers:
+                continue
+            resolved_deps = _resolve_module_imports_to_files(mod, preamble, expanded_set)
+            if resolved_deps & deleted_modules:
+                impacted_1hop.add(mod)
+
     impacted_1hop -= set(changed_modules)
     impacted_1hop -= ast_index.empty_package_markers
 
     return {
         "since_ref": since_ref,
-        "changed_files": raw_changed,
+        "changed_files": sorted(raw_changed),
+        "added_modules": sorted(added_modules),
+        "modified_modules": sorted(modified_modules),
+        "deleted_modules": sorted(deleted_modules),
         "changed_modules": changed_modules,
         "impacted_1hop_modules": sorted(impacted_1hop),
     }

@@ -1,19 +1,22 @@
-# Phase 0: Live Runtime Baseline Check (Mandatory for `audit` & `brownfield`)
+# Phase 0: Live Runtime Baseline & Pure-Baseline Worktree Init (Entry B `brownfield` / `audit`)
 
-Static pure-code stripping alone cannot catch missing optional dependencies (e.g., `httpx[socks]`, `qrcode[pil]`), deprecated external models/APIs, proxy/network failures, or OS permission checks. Run Phase 0 **before** blind pure-code auditing so every real runtime defect surfaces first.
+Static pure-code stripping alone cannot catch missing optional dependencies, deprecated external models/APIs, proxy/network failures, or OS permission checks. Run Phase 0 **before** blind pure-code reverse engineering so real runtime defects surface first, while anchoring the isolated `pure-baseline` Git worktree.
 
 ## Procedure
 
-1. **Strip code while preserving runtime contracts AND archiving legacy tests**:
+1. **Strip code into `.v0x/pure`, initialize isolated `pure-baseline` Git worktree, and archive legacy tests**:
    ```bash
    v0x strip --project-root . \
      --output-dir .v0x/pure \
+     --worktree \
      --archive-tests-dir .v0x/tests-sandbox/legacy \
+     --commit-message "chore(v0x): pure-baseline r0" \
      --json
    ```
-   Verify `ok: true` (Hook 1 passed) and check `infra_manifest_files` retained `config.yaml`, `pytest.ini`, `requirements*.txt` / `pyproject.toml`, `.env.example`, and entry scripts.
+   - Automatically bootstraps Git if the directory is not yet a Git repository and records `.v0x/initial_pure_files.json` for Stage 3 three-set sync.
+   - Verify `ok: true` (Hook 1 passed), `worktree_relpath == ".v0x/worktrees/cli/pure-baseline"`, and check `infra_manifest_files` retained `config.yaml`, `pytest.ini`, `requirements*.txt` / `pyproject.toml`, `.env.example`, and entry scripts.
 
-2. **Run existing tests in a fresh dependency venv with live host env**:
+2. **Run archived legacy tests in a fresh dependency venv with live host env**:
    ```bash
    v0x sandbox --project-root . \
      --pure-dir .v0x/pure \
@@ -23,13 +26,11 @@ Static pure-code stripping alone cannot catch missing optional dependencies (e.g
      --json
    ```
    - `live-e2e` creates a fresh venv from `pyproject.toml` or `requirements*.txt` (exposing missing packages immediately), while preserving host proxy variables (`ALL_PROXY`, `HTTP_PROXY`, `HTTPS_PROXY`), `PATH`, and `HOME` for real external CLIs and API probes.
-   - Check `exit_code`, `stdout_excerpt`, and `stderr_excerpt` in the returned `SandboxExecutionReceipt`.
+   - Check `exit_code`, `anti_fabrication_passed`, `stdout_excerpt`, and `stderr_excerpt`.
 
 3. **Run targeted live probes for external integrations**:
-   - Dependency / optional-extra imports (e.g., SOCKS proxy client, QR/PNG rendering libraries, database drivers).
-   - Real CLI / API smoke checks (e.g., model list drift, webhook signature handshake, directory write-permission diagnostics).
+   - Dependency / optional-extra imports, real CLI / API smoke checks, and write-permission diagnostics.
 
-4. **Triage & fix runtime failures first**:
-   - Fix confirmed dependency declarations, broken live tests, and runtime bugs before starting pure-code blind review.
-   - Re-run the `v0x sandbox --profile live-e2e` command to verify all baseline tests pass.
-   - Remember: when you fix files in the repo, re-run `v0x strip` before Stage 2 / module blind auditing so `.v0x/pure` reflects the updated code.
+4. **Triage & fix confirmed runtime failures first**:
+   - Fix confirmed dependency declarations and broken runtime baseline bugs before starting Entry B reverse engineering.
+   - Re-run Step 1 (`v0x strip --project-root . --output-dir .v0x/pure --worktree --commit-message "chore(v0x): pure-baseline r0-fixed" --json`) and re-verify Step 2 so both `.v0x/pure` and `.v0x/worktrees/cli/pure-baseline` reflect the clean working baseline.

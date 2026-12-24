@@ -1,4 +1,4 @@
-"""XSS-safe Dual-Diff, PRD v0 Blueprint, Interactive SVG Mindmap, and Lifecycle Timeline visualizers."""
+"""XSS-safe Dual-Diff, PRD v0 Blueprint, and Interactive SVG Traceability Mindmap visualizers."""
 
 from __future__ import annotations
 
@@ -216,18 +216,27 @@ def _normalize_and_overwrite_nodes(
     ast_index: ASTIndex,
     *,
     file_texts: dict[str, str] | None = None,
+    root_extra_summary: str = "",
 ) -> list[MindmapNodeMeta]:
-    """Deterministically build PRD-v0-rooted tree: PRD v0 -> submodules -> modules -> types -> functions & globals."""
+    """Deterministically build PRD-rooted tree: PRD -> submodules -> modules -> types -> functions, fields, globals & locals."""
     root_id = f"project::{project_name}"
     node_map: dict[str, MindmapNodeMeta] = {}
 
-    # 1. Always anchor root node on PRD v0
+    # 1. Always anchor root node on PRD v0 / PRD V0x
+    root_label = (
+        f"PRD v0 · {project_name}"
+        if v0_prd.version_tag == "v0"
+        else f"PRD {v0_prd.version_tag} · {project_name}"
+    )
+    root_summary = _format_prd_v0_root_summary(v0_prd)
+    if root_extra_summary:
+        root_summary = f"{root_extra_summary}\n{root_summary}"
     node_map[root_id] = MindmapNodeMeta(
         entity_id=root_id,
         parent_entity_id=None,
         node_kind="project",
-        label=f"PRD v0 · {project_name}",
-        responsibility_summary=_format_prd_v0_root_summary(v0_prd),
+        label=root_label,
+        responsibility_summary=root_summary,
         schema_key="project_name",
     )
 
@@ -338,6 +347,28 @@ def _normalize_and_overwrite_nodes(
                 schema_key=f"modules[{mod_fp}].global_variables[{cname}]",
             )
 
+    # 4b. Extract type_container member fields as `variable` leaf nodes
+    for tc_id, tinfo in sorted(ast_index.type_fields.items()):
+        tc_ent = ast_index.entities.get(tc_id)
+        if tc_ent is None or tc_id not in node_map:
+            continue
+        for fname in sorted(tinfo.fields_hash_map.keys()):
+            fld_eid = f"{tc_id}.{fname}"
+            if fld_eid in node_map:
+                continue
+            node_map[fld_eid] = MindmapNodeMeta(
+                entity_id=fld_eid,
+                parent_entity_id=tc_id,
+                node_kind="variable",
+                label=fname,
+                language=tc_ent.language,
+                file_relpath=tc_ent.file_path,
+                start_line=tc_ent.start_line,
+                end_line=tc_ent.end_line,
+                responsibility_summary=f"Member field `{fname}` on {tc_id}",
+                schema_key=f"modules[{tc_ent.file_path}].types[{tc_id}].fields[{fname}]",
+            )
+
     # 5. Extract function-local variables as `local_variable` leaf nodes (PRD §6.3)
     for func_eid, local_vars in sorted(ast_index.local_variables.items()):
         func_ent = ast_index.entities.get(func_eid)
@@ -425,6 +456,16 @@ def render_prd_v0_mindmap_html(
             label=f"- forbidden #{i + 1}",
             responsibility_summary=f"[NEGATIVE BOUNDARY] {b}",
         )
+    for i, sc in enumerate(v0_prd.e2e_acceptance_scenarios):
+        eid = f"project::e2e_scenario::{i}"
+        node_map[eid] = MindmapNodeMeta(
+            entity_id=eid,
+            parent_entity_id=bounds_id,
+            node_kind="variable",
+            label=f"e2e #{i + 1}",
+            responsibility_summary=f"[E2E ACCEPTANCE] {sc}",
+            schema_key="e2e_acceptance_scenarios",
+        )
     for fl in v0_prd.cross_module_flows:
         fid = f"flow::{fl.flow_id}"
         node_map[fid] = MindmapNodeMeta(
@@ -452,6 +493,18 @@ def render_prd_v0_mindmap_html(
             downstream_entity_ids=list(mod.dependencies),
             schema_key=f"modules[{mod.entity_id}]",
         )
+        for gv in mod.global_variables:
+            gv_id = f"{mod.entity_id}::{gv.name}"
+            node_map[gv_id] = MindmapNodeMeta(
+                entity_id=gv_id,
+                parent_entity_id=mod.entity_id,
+                node_kind="variable",
+                label=gv.name,
+                language=mod.language,
+                file_relpath=mod.file_path,
+                responsibility_summary=f"({gv.scope}: {gv.data_type}) {gv.description}",
+                schema_key=f"modules[{mod.entity_id}].global_variables[{gv.name}]",
+            )
         for tc in mod.types:
             node_map[tc.entity_id] = MindmapNodeMeta(
                 entity_id=tc.entity_id,
@@ -463,6 +516,18 @@ def render_prd_v0_mindmap_html(
                 responsibility_summary=f"({tc.kind}) {tc.responsibility}",
                 schema_key=f"modules[{mod.entity_id}].types[{tc.entity_id}]",
             )
+            for fld in tc.fields:
+                fld_id = f"{tc.entity_id}.{fld.name}"
+                node_map[fld_id] = MindmapNodeMeta(
+                    entity_id=fld_id,
+                    parent_entity_id=tc.entity_id,
+                    node_kind="variable",
+                    label=fld.name,
+                    language=tc.language,
+                    file_relpath=mod.file_path,
+                    responsibility_summary=f"({fld.scope}: {fld.data_type}) {fld.description}",
+                    schema_key=f"modules[{mod.entity_id}].types[{tc.entity_id}].fields[{fld.name}]",
+                )
             for m in tc.methods:
                 node_map[m.entity_id] = MindmapNodeMeta(
                     entity_id=m.entity_id,
@@ -478,6 +543,18 @@ def render_prd_v0_mindmap_html(
                     downstream_entity_ids=list(m.calls),
                     schema_key=f"modules[{mod.entity_id}].types[{tc.entity_id}].methods[{m.entity_id}]",
                 )
+                for lv in m.local_variables:
+                    lv_id = f"{m.entity_id}::local::{lv.name}"
+                    node_map[lv_id] = MindmapNodeMeta(
+                        entity_id=lv_id,
+                        parent_entity_id=m.entity_id,
+                        node_kind="local_variable",
+                        label=lv.name,
+                        language=m.language,
+                        file_relpath=mod.file_path,
+                        responsibility_summary=f"({lv.data_type}) {lv.description}",
+                        schema_key=f"modules[{mod.entity_id}].types[{tc.entity_id}].methods[{m.entity_id}].local_variables[{lv.name}]",
+                    )
         for fn in mod.functions:
             node_map[fn.entity_id] = MindmapNodeMeta(
                 entity_id=fn.entity_id,
@@ -493,8 +570,28 @@ def render_prd_v0_mindmap_html(
                 downstream_entity_ids=list(fn.calls),
                 schema_key=f"modules[{mod.entity_id}].functions[{fn.entity_id}]",
             )
+            for lv in fn.local_variables:
+                lv_id = f"{fn.entity_id}::local::{lv.name}"
+                node_map[lv_id] = MindmapNodeMeta(
+                    entity_id=lv_id,
+                    parent_entity_id=fn.entity_id,
+                    node_kind="local_variable",
+                    label=lv.name,
+                    language=fn.language,
+                    file_relpath=mod.file_path,
+                    responsibility_summary=f"({lv.data_type}) {lv.description}",
+                    schema_key=f"modules[{mod.entity_id}].functions[{fn.entity_id}].local_variables[{lv.name}]",
+                )
 
-    kind_order = {"project": 0, "submodule": 1, "module": 2, "type_container": 3, "function": 4, "variable": 5}
+    kind_order = {
+        "project": 0,
+        "submodule": 1,
+        "module": 2,
+        "type_container": 3,
+        "function": 4,
+        "variable": 5,
+        "local_variable": 6,
+    }
     ordered = sorted(node_map.values(), key=lambda n: (kind_order.get(n.node_kind, 9), n.entity_id))
 
     payload: dict[str, Any] = {
@@ -550,12 +647,21 @@ def render_interactive_mindmap_html(
         total_source_bytes += len(raw)
         file_texts[rel] = raw.decode("utf-8", errors="replace").replace("\r\n", "\n")
 
+    root_extra = ""
+    if audit_summary:
+        conv_tag = audit_summary.get("converged_version_tag")
+        score = audit_summary.get("alignment_score")
+        if conv_tag:
+            score_part = f" | Alignment: {score:.2f}%" if isinstance(score, (int, float)) else ""
+            root_extra = f"Aligned Delivery: PRD {v0_prd.version_tag} <-> PRD {conv_tag}{score_part}"
+
     normalized_nodes = _normalize_and_overwrite_nodes(
         project_name,
         v0_prd,
         nodes,
         ast_index,
         file_texts=file_texts,
+        root_extra_summary=root_extra,
     )
 
     source_degraded = total_source_bytes > max_total_source_bytes
@@ -593,25 +699,4 @@ def render_interactive_mindmap_html(
     template = _JINJA_ENV.from_string(_load_html_template("interactive_mindmap.html"))
     payload_json = safe_embed_json(payload)
     html = template.render(payload_json=payload_json)
-    return _write_and_verify_html(html, output_path, repo_root=repo_root)
-
-
-def render_evolution_timeline_html(
-    project_name: str,
-    mode: str,
-    session_id: str,
-    timeline_payload: dict[str, Any],
-    output_path: Path,
-    *,
-    repo_root: Path | None = None,
-) -> Path:
-    """Render full-lifecycle V0x visual evolution dashboard (`index.html`) linking drafts, v0, code rounds, and vn."""
-    full_payload: dict[str, Any] = {
-        "project_name": project_name,
-        "mode": mode,
-        "session_id": session_id,
-        **timeline_payload,
-    }
-    template = _JINJA_ENV.from_string(_load_html_template("evolution_timeline.html"))
-    html = template.render(payload_json=safe_embed_json(full_payload))
     return _write_and_verify_html(html, output_path, repo_root=repo_root)

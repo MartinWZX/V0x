@@ -6,10 +6,7 @@ import os
 from pathlib import Path
 import subprocess
 
-import pytest
-
 from v0x.infra.privacy_scanner import (
-    sanitize_remote_url,
     scan_paths,
     scan_repository_privacy,
     scan_staged_index,
@@ -225,41 +222,6 @@ def test_private_ip_lockfile_exemption_and_git_boundary_symlinks(tmp_path: Path)
     rep_env = scan_paths(repo, [".env", ".env.example"])
     assert not rep_env.passed
     assert [v.file_relpath for v in rep_env.violations] == [".env"]
-
-
-def test_sanitize_remote_url_precision() -> None:
-    # Single-letter SCP username with embedded password must NOT be misclassified as Windows drive
-    scp_single = "u:p" + "@github.com:o/r.git"
-    assert sanitize_remote_url(scp_single) == "u@github.com:o/r.git"
-
-    # Standard SCP with password
-    assert sanitize_remote_url("git:secret" + "@github.com:org/repo.git") == "git@github.com:org/repo.git"
-    assert sanitize_remote_url("git@github.com:org/repo.git") == "git@github.com:org/repo.git"
-
-    # HTTPS with token + query + fragment
-    dirty_https = "https" + "://gh_tok" + "@github.com/org/repo.git?token=abc#sec"
-    assert sanitize_remote_url(dirty_https) == "https://github.com/org/repo.git"
-
-    # SSH with password
-    dirty_ssh = "ssh" + "://alice:pw" + "@github.com:22/org/repo.git?x=1"
-    assert sanitize_remote_url(dirty_ssh) == "ssh://alice@github.com:22/org/repo.git"
-
-    # Local paths and Windows drives -> redacted local URI
-    for local_url in (
-        "/tmp/bare.git",
-        "./bare.git",
-        "bare.git",
-        "file" + "://" + "/tmp/bare.git",
-        "C" + ":\\repos\\bare.git",
-        "C" + ":/repos/bare.git",
-    ):
-        assert sanitize_remote_url(local_url) == "local://redacted-bare-repo"
-
-    # Invalid empty SCP host or empty repo path rejected
-    with pytest.raises(ValueError):
-        sanitize_remote_url("git" + "@:org/r.git")
-    with pytest.raises(ValueError):
-        sanitize_remote_url("github.com:")
 
 
 def test_fixture_warning_grading_vs_strict_all(tmp_path: Path) -> None:

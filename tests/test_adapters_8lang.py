@@ -261,3 +261,38 @@ def test_all_eight_languages_entities_skips_and_disambiguation(tmp_path: Path) -
     py_adapter = reg.get_by_language("python")
     assert py_adapter is not None
     assert py_adapter.detect_ast_skip_markers(py_skip_src, "t.py") == ["@pytest.mark.xfail", "pytest.skip"]
+
+
+def test_rust_inline_cfg_test_and_test_attr_stripping(tmp_path: Path) -> None:
+    reg = AdapterRegistry(tmp_path)
+    rs_adapter = reg.get_by_language("rust")
+    assert rs_adapter is not None
+
+    src = (
+        b"// business logic\n"
+        b"pub fn add(a: i32, b: i32) -> i32 { a + b }\n\n"
+        b"#[cfg(test)]\n"
+        b"#[allow(dead_code)]\n"
+        b"mod tests {\n"
+        b"    use super::*;\n"
+        b"    #[test]\n"
+        b"    fn test_add() { assert_eq!(add(1, 2), 3); }\n"
+        b"}\n\n"
+        b"#[tokio::test]\n"
+        b"async fn async_test() { assert_eq!(add(2, 2), 4); }\n"
+    )
+    stripped = rs_adapter.strip_comments_and_docs(src, "src/lib.rs")
+    assert b"pub fn add" in stripped
+    assert b"mod tests" not in stripped
+    assert b"test_add" not in stripped
+    assert b"async_test" not in stripped
+
+    out_f = tmp_path / "src" / "lib.rs"
+    out_f.parent.mkdir(parents=True, exist_ok=True)
+    out_f.write_bytes(stripped)
+    assert rs_adapter.check_syntax(tmp_path, ["src/lib.rs"]).passed is True
+
+    # Bundled test files preserve #[test] bodies for sandbox token/invocation inspection
+    kept_test = rs_adapter.strip_comments_and_docs(src, "tests/integration_test.rs")
+    assert b"test_add" in kept_test
+

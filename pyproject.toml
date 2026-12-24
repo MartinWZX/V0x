@@ -63,6 +63,8 @@ dev = [
 include = [
     "v0x/**",
     "tests/**",
+    "skills.sh.json",
+    "install.sh",
     "README.md",
     "README.zh-CN.md",
     "API_DOCS.md",

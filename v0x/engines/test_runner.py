@@ -24,10 +24,7 @@ from v0x.adapters.treesitter_adapter import (
 )
 from v0x.core.schemas import (
     SandboxExecutionReceipt,
-    TestTier,
-    TierTestReport,
     _assert_safe_relpath,
-    extract_base_symbol_name,
 )
 from v0x.infra.code_stripper import (
     INFRA_MANIFEST_GLOBS,
@@ -119,7 +116,6 @@ _SECRET_ENV_RE = re.compile(
     r"(?i)(?:_API_KEY$|_TOKEN$|_SECRET$|_PASSWORD$|^AWS_|^OPENAI_|^ANTHROPIC_|^GITHUB_|^GH_|^GOOGLE_API|^GEMINI_)"
 )
 _IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-_CROSS_FILE_RECV_RE = re.compile(r"::\(([^)]+)\)\.")
 
 
 class SandboxError(RuntimeError):
@@ -832,154 +828,30 @@ def run_sandbox_command(
     )
 
 
-def _find_all_start_lines(combined: str, substring: str) -> set[int]:
-    """Find all starting 0-based line indices where `substring` occurs in `combined`."""
-    lines: set[int] = set()
-    start = 0
-    while True:
-        pos = combined.find(substring, start)
-        if pos == -1:
-            break
-        lines.add(combined.count("\n", 0, pos))
-        start = pos + 1
-    return lines
-
-
-def _max_bipartite_matching(adj: list[list[int]]) -> int:
-    """Kuhn's maximum bipartite matching: left nodes 0..len(adj)-1 -> right line numbers."""
-    match_right: dict[int, int] = {}
-
-    def _dfs(u: int, visited: set[int]) -> bool:
-        for v in adj[u]:
-            if v in visited:
-                continue
-            visited.add(v)
-            if v not in match_right or _dfs(match_right[v], visited):
-                match_right[v] = u
-                return True
-        return False
-
-    matched = 0
-    for u in range(len(adj)):
-        if _dfs(u, set()):
-            matched += 1
-    return matched
-
-
-def _expected_target_symbols(tier: TestTier, target_entity_id: str) -> set[str]:
-    """Extract expected target symbol tokens (including T1 owner TypeName & cross-file `(<TypeName>).`)."""
-    symbols: set[str] = set()
-    if tier in (TestTier.T3_CROSS_MODULE, TestTier.T5_PROJECT_E2E):
-        return symbols
-
-    parts = target_entity_id.split("::")
-    file_part = parts[0]
-    stem = Path(file_part).stem
-    if stem and stem != "__init__":
-        symbols.add(stem)
-
-    base_sym = extract_base_symbol_name(target_entity_id)
-    if base_sym and base_sym != file_part:
-        symbols.add(base_sym)
-
-    if tier == TestTier.T1_FUNCTION:
-        # Same-file class method: file.py::TypeName::method
-        if len(parts) >= 3:
-            owner_cls = parts[1].split(".")[-1]
-            if owner_cls:
-                symbols.add(owner_cls)
-        # Cross-file receiver/impl method: file.go::(TypeName).Method
-        m_recv = _CROSS_FILE_RECV_RE.search(target_entity_id)
-        if m_recv:
-            symbols.add(m_recv.group(1).strip())
-
-    elif tier == TestTier.T2_TYPE_CONTAINER and len(parts) >= 2:
-        symbols.add(parts[1].split(".")[-1])
-
-    return {s for s in symbols if s}
-
-
-def verify_tier_test_report(
-    report: TierTestReport,
-    receipts_by_id: Mapping[str, SandboxExecutionReceipt],
+def evaluate_receipt_anti_fabrication(
+    rcpt: SandboxExecutionReceipt,
     *,
-    session_id: str,
-    dispatch_id: str,
+    strict_tests: bool = False,
+    target_symbols: Sequence[str] = (),
 ) -> list[str]:
-    """Six-layer mechanical anti-fabrication verification of TierTestReport against real receipts."""
+    """Deterministically enforce anti-fabrication guards on a SandboxExecutionReceipt."""
     errors: list[str] = []
+    if rcpt.zero_tests_executed_detected:
+        errors.append("ZERO_TESTS_EXECUTED_NOT_ALLOWED")
 
-    # Group test cases by receipt_id for Layer 4 bipartite matching
-    cases_by_receipt: dict[str, list[tuple[str, str]]] = {}
-    used_receipts: dict[str, SandboxExecutionReceipt] = {}
-
-    for tc in report.test_cases:
-        rcpt = receipts_by_id.get(tc.sandbox_receipt_id)
-        if rcpt is None or rcpt.session_id != session_id or rcpt.dispatch_id != dispatch_id:
-            errors.append(f"UNKNOWN_OR_FOREIGN_RECEIPT: {tc.case_id} -> {tc.sandbox_receipt_id}")
-            continue
-        used_receipts[rcpt.receipt_id] = rcpt
-
+    if strict_tests:
         combined = f"{rcpt.stdout_excerpt}\n{rcpt.stderr_excerpt}"
-        # Layer 1: Non-empty sandbox output
         if not combined.strip():
-            errors.append(f"EMPTY_SANDBOX_OUTPUT: {rcpt.receipt_id}")
-
-        # Layer 2: AST + runner zero skip / zero xfail
+            errors.append("EMPTY_SANDBOX_OUTPUT")
         if rcpt.detected_skip_markers:
-            errors.append(
-                f"SKIPPED_TEST_NOT_ALLOWED: {rcpt.receipt_id} markers={rcpt.detected_skip_markers}"
-            )
-
-        # Layer 3: Zero-tests-executed guard
-        if rcpt.zero_tests_executed_detected:
-            errors.append(f"ZERO_TESTS_EXECUTED_NOT_ALLOWED: {rcpt.receipt_id}")
-
-        # Layer 5: Exit code & timeout consistency
-        if tc.observed_exit_code != rcpt.exit_code:
-            errors.append(
-                f"OBSERVED_EXIT_CODE_MISMATCH: {tc.case_id} claimed {tc.observed_exit_code}, actual {rcpt.exit_code}"
-            )
-        if tc.passed and rcpt.timed_out:
-            errors.append(f"TIMED_OUT_CANNOT_PASS: {tc.case_id} ({rcpt.receipt_id})")
-        if tc.passed and ((rcpt.exit_code == 0) == tc.expects_nonzero_exit):
-            errors.append(
-                f"EXIT_CODE_EXPECTATION_MISMATCH: {tc.case_id} exit={rcpt.exit_code}, expects_nonzero={tc.expects_nonzero_exit}"
-            )
-
-        # Layer 6a: Mandatory real import or non-pure-IO invocation (blocks echo & python -c 'print("PASS")')
+            errors.append(f"SKIPPED_TEST_NOT_ALLOWED: {rcpt.detected_skip_markers}")
         if not rcpt.has_invocation_or_import:
-            errors.append(f"NO_INVOCATION_OR_IMPORT: {rcpt.receipt_id} ({tc.case_id})")
+            errors.append("NO_INVOCATION_OR_IMPORT")
 
-        cases_by_receipt.setdefault(rcpt.receipt_id, []).append((tc.case_id, tc.verbatim_output_substring))
-
-    # Layer 4: Anti-single-line-clone bipartite distinct starting line matching per receipt
-    for rid, case_subs in cases_by_receipt.items():
-        rcpt = used_receipts[rid]
-        combined = f"{rcpt.stdout_excerpt}\n{rcpt.stderr_excerpt}"
-        adj: list[list[int]] = []
-        missing_sub = False
-        for case_id, sub in case_subs:
-            start_lines = sorted(_find_all_start_lines(combined, sub))
-            if not start_lines:
-                errors.append(f"VERBATIM_OUTPUT_NOT_FOUND: {case_id} substring {sub!r} not in receipt {rid}")
-                missing_sub = True
-            adj.append(start_lines)
-        if not missing_sub and len(case_subs) > 1:
-            if _max_bipartite_matching(adj) < len(case_subs):
-                errors.append(
-                    f"SINGLE_LINE_CLONE_DETECTED: {len(case_subs)} test cases share insufficient distinct output lines in {rid}"
-                )
-
-    # Layer 6b: Unconditional target symbol intersection across full (untruncated) token set
-    expected_syms = _expected_target_symbols(report.tier, report.target_entity_id)
-    if expected_syms and used_receipts:
-        all_tokens: set[str] = set()
-        for rcpt in used_receipts.values():
-            all_tokens.update(rcpt.referenced_target_tokens)
-        if not (all_tokens & expected_syms):
-            errors.append(
-                f"TARGET_SYMBOL_NOT_REFERENCED: none of {sorted(expected_syms)} found in receipt tokens"
-            )
+    expected = {s.strip() for s in target_symbols if s.strip()}
+    if expected:
+        tokens = set(rcpt.referenced_target_tokens)
+        if not (tokens & expected):
+            errors.append(f"TARGET_SYMBOL_NOT_REFERENCED: expected one of {sorted(expected)}")
 
     return errors

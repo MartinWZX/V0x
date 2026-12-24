@@ -7,7 +7,7 @@ import hashlib
 import os
 from pathlib import Path
 import re
-from typing import Sequence
+from typing import Any, Sequence
 
 from v0x.adapters.base import ByteEdit, apply_byte_edits, decode_and_normalize_source
 from v0x.adapters.registry import AdapterRegistry
@@ -385,6 +385,61 @@ def prune_unreachable_private_dead_code(
             continue
         removed.extend(eid for eid, _span in items)
     return sorted(removed)
+
+
+def detect_workspace_entry_state(
+    source_root: Path,
+    *,
+    registry: AdapterRegistry | None = None,
+    extra_test_dirs: Sequence[str] = ("tests_v0x",),
+) -> dict[str, Any]:
+    """Read-only workspace probe determining Entry A (greenfield) vs Entry B (brownfield)."""
+    resolved_src = Path(source_root).resolve(strict=False)
+    reg = registry or AdapterRegistry(resolved_src)
+    test_dir_set = {d.strip().strip("/").replace("\\", "/") for d in extra_test_dirs if d.strip()}
+
+    source_files: list[str] = []
+    bundled_test_files: list[str] = []
+    doc_files: list[str] = []
+    languages: set[str] = set()
+
+    for dirpath, dirnames, filenames in os.walk(resolved_src, followlinks=False):
+        dirnames[:] = sorted(
+            d for d in dirnames if d not in PRUNED_DIR_NAMES and d != ".git" and d not in test_dir_set
+        )
+        cur_dir = Path(dirpath)
+        for fname in sorted(filenames):
+            if fname == ".git":
+                continue
+            full_path = cur_dir / fname
+            if full_path.is_symlink() or not full_path.is_file():
+                continue
+            rel = full_path.relative_to(resolved_src).as_posix()
+            raw_bytes = full_path.read_bytes()
+            adapter = reg.resolve_for_file(rel, raw_bytes)
+            if adapter is None:
+                if Path(rel).suffix.lower() in (".md", ".txt") and len(doc_files) < 20:
+                    doc_files.append(rel)
+                continue
+            if adapter.is_bundled_test_file(rel, raw_bytes):
+                bundled_test_files.append(rel)
+                continue
+            source_files.append(rel)
+            languages.add(adapter.language_id)
+
+    source_files.sort()
+    bundled_test_files.sort()
+    doc_files.sort()
+    return {
+        "ok": True,
+        "recommended_entry": "brownfield" if source_files else "greenfield",
+        "has_git": (resolved_src / ".git").exists(),
+        "source_files_count": len(source_files),
+        "source_files": source_files,
+        "bundled_test_files_count": len(bundled_test_files),
+        "doc_files": doc_files,
+        "detected_languages": sorted(languages),
+    }
 
 
 def strip_workspace_to_pure(

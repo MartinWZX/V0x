@@ -381,3 +381,340 @@ def test_cli_regression_worktree_missing_dirs_and_bad_command(tmp_path: Path) ->
     )
     assert bad_pd.exit_code == 1
     assert json.loads(bad_pd.stdout)["code"] == "PURE_DIR_MISSING"
+
+
+def test_end_to_end_worktree_pure_loop_freeze_guard_merge_judgments_and_sandbox_strict(tmp_path: Path) -> None:
+    # 1. Auto-detect Entry A (greenfield) vs Entry B (brownfield)
+    empty_dir = tmp_path / "green_proj"
+    empty_dir.mkdir()
+    det_green = runner.invoke(app, ["strip", "--project-root", str(empty_dir), "--detect-only", "--json"])
+    assert det_green.exit_code == 0
+    assert json.loads(det_green.stdout)["recommended_entry"] == "greenfield"
+
+    # Greenfield empty pure-baseline worktree bootstrap (--allow-empty)
+    init_green = runner.invoke(
+        app,
+        [
+            "strip",
+            "--project-root",
+            str(empty_dir),
+            "--worktree",
+            "--allow-empty",
+            "--commit-message",
+            "chore(v0x): pure-baseline r0",
+            "--json",
+        ],
+    )
+    assert init_green.exit_code == 0, init_green.output
+    assert (empty_dir / ".v0x" / "worktrees" / "cli" / "pure-baseline").is_dir()
+
+    # 2. Brownfield worktree-anchored Stage 2 multi-round loop (non-Git dir auto-bootstraps!)
+    repo = tmp_path / "brown_proj"
+    repo.mkdir()
+    (repo / "README.md").write_text("# Human Docs\n", encoding="utf-8")
+    (repo / "calc.py").write_text('"""doc"""\ndef add(a: int, b: int) -> int:\n    return a + b\n', encoding="utf-8")
+    (repo / "obsolete.py").write_text("def dead() -> int:\n    return 0\n", encoding="utf-8")
+
+    det_brown = runner.invoke(app, ["strip", "--project-root", str(repo), "--detect-only", "--json"])
+    assert det_brown.exit_code == 0
+    assert json.loads(det_brown.stdout)["recommended_entry"] == "brownfield"
+
+    r0 = runner.invoke(
+        app,
+        [
+            "strip",
+            "--project-root",
+            str(repo),
+            "--worktree",
+            "--commit-message",
+            "chore(v0x): pure-baseline r0",
+            "--json",
+        ],
+    )
+    assert r0.exit_code == 0, r0.output
+    r0_data = json.loads(r0.stdout)
+    assert r0_data["worktree_head_sha"] is not None
+    wt_dir = repo / ".v0x" / "worktrees" / "cli" / "pure-baseline"
+    pure_dir = repo / ".v0x" / "pure"
+
+    # Round 1: Agent 2 writes a stub inside pure-baseline -> --fail-on-stubs MUST exit 1!
+    (wt_dir / "stub_mod.py").write_text("def todo_fn(x: int) -> int:\n    pass\n", encoding="utf-8")
+    r_stub = runner.invoke(
+        app,
+        [
+            "strip",
+            "--project-root",
+            str(wt_dir),
+            "--output-dir",
+            str(pure_dir),
+            "--sync-worktree",
+            "--fail-on-stubs",
+            "--json",
+        ],
+    )
+    assert r_stub.exit_code == 1
+    assert json.loads(r_stub.stdout)["stub_gate_failed"] is True
+    (wt_dir / "stub_mod.py").unlink()
+
+    # Round 1 real edit: delete obsolete.py & add mul.py with comments inside pure-baseline -> in-place purify + commit!
+    (wt_dir / "obsolete.py").unlink()
+    (wt_dir / "mul.py").write_text("# comment to strip\ndef mul(a: int, b: int) -> int:\n    return a * b\n", encoding="utf-8")
+    r1 = runner.invoke(
+        app,
+        [
+            "strip",
+            "--project-root",
+            str(wt_dir),
+            "--output-dir",
+            str(pure_dir),
+            "--sync-worktree",
+            "--prune-dead",
+            "--fail-on-stubs",
+            "--commit-message",
+            "chore(v0x): pure-baseline r1",
+            "--json",
+        ],
+    )
+    assert r1.exit_code == 0, r1.output
+    assert "# comment to strip" not in (wt_dir / "mul.py").read_text(encoding="utf-8")
+    assert not (wt_dir / "obsolete.py").exists()
+
+    # slice --since HEAD~1 detects full_small_repo by default and incremental_diff_1hop + deleted_modules with --changed-only
+    slice_full = runner.invoke(
+        app,
+        ["slice", "--pure-dir", str(pure_dir), "--project-root", str(wt_dir), "--since", "HEAD~1", "--json"],
+    )
+    assert slice_full.exit_code == 0, slice_full.output
+    sf_data = json.loads(slice_full.stdout)
+    assert sf_data["analysis_strategy"] == "full_small_repo"
+    assert sf_data["git_diff_summary"]["added_modules"] == ["mul.py"]
+    assert sf_data["git_diff_summary"]["deleted_modules"] == ["obsolete.py"]
+
+    slice_inc_path = repo / ".v0x" / "slice_r2.json"
+    slice_inc = runner.invoke(
+        app,
+        [
+            "slice",
+            "--pure-dir",
+            str(pure_dir),
+            "--project-root",
+            str(wt_dir),
+            "--since",
+            "HEAD~1",
+            "--changed-only",
+            "--output-file",
+            str(slice_inc_path),
+            "--json",
+        ],
+    )
+    assert slice_inc.exit_code == 0, slice_inc.output
+    si_data = json.loads(slice_inc.stdout)
+    assert si_data["analysis_strategy"] == "incremental_diff_1hop"
+    assert si_data["deleted_modules"] == ["obsolete.py"]
+
+    # 3. Hook 3 freeze guard: mutating a frozen module MUST exit 1 without unfreezing!
+    fstate = repo / ".v0x" / "freeze_state.json"
+    assert runner.invoke(app, ["freeze", "check-modules", "--pure-dir", str(pure_dir), "--state-file", str(fstate), "--round", "1", "--freeze-rounds", "2", "--json"]).exit_code == 0
+    assert runner.invoke(app, ["freeze", "check-modules", "--pure-dir", str(pure_dir), "--state-file", str(fstate), "--round", "2", "--freeze-rounds", "2", "--json"]).exit_code == 0
+    assert runner.invoke(app, ["freeze", "check-modules", "--pure-dir", str(pure_dir), "--state-file", str(fstate), "--verify-only", "--json"]).exit_code == 0
+
+    (pure_dir / "calc.py").write_text("def add(a: int, b: int) -> int:\n    return a - b\n", encoding="utf-8")
+    mut_res = runner.invoke(
+        app,
+        ["freeze", "check-modules", "--pure-dir", str(pure_dir), "--state-file", str(fstate), "--round", "3", "--json"],
+    )
+    assert mut_res.exit_code == 1
+    assert any("FROZEN_MODULE_MUTATED: calc.py" in v for v in json.loads(mut_res.stdout)["violations"])
+    # Restore calc.py
+    (pure_dir / "calc.py").write_text("def add(a: int, b: int) -> int:\n    return a + b\n", encoding="utf-8")
+
+    # 4. prd merge + prd diff --judge-slice-out + --judgments + mindmap --vn --diff-report
+    v0_prd = _sample_prd("V0x", responsibility="Add two ints")
+    v1_rephrased = _sample_prd("v1", responsibility="Sum two integers")
+    v1_rephrased.source_mode = "reverse_engineered"
+    v1_rephrased.boundaries.negative_boundaries = []
+    v0_p = tmp_path / "v0_sem.json"
+    v1_p = tmp_path / "v1_sem.json"
+    v0_p.write_text(v0_prd.model_dump_json(indent=2), encoding="utf-8")
+    v1_p.write_text(v1_rephrased.model_dump_json(indent=2), encoding="utf-8")
+
+    # prd merge prunes obsolete.py via --slice-file
+    base_with_obs = _sample_prd("v1")
+    base_with_obs.modules.append(
+        ModuleSpec(entity_id="obsolete.py", file_path="obsolete.py", language="python", responsibility="Old")
+    )
+    base_obs_p = tmp_path / "base_obs.json"
+    merged_p = tmp_path / "merged_v2.json"
+    base_obs_p.write_text(base_with_obs.model_dump_json(indent=2), encoding="utf-8")
+    m_res = runner.invoke(
+        app,
+        [
+            "prd",
+            "merge",
+            "--base",
+            str(base_obs_p),
+            "--slice-file",
+            str(slice_inc_path),
+            "--version-tag",
+            "v2",
+            "--output",
+            str(merged_p),
+            "--json",
+        ],
+    )
+    assert m_res.exit_code == 0, m_res.output
+    assert json.loads(m_res.stdout)["modules_count"] == 1
+
+    # prd diff --judge-slice-out then --judgments -> converges to 100%!
+    jslice_p = tmp_path / "judge_slice.json"
+    d1 = runner.invoke(
+        app,
+        [
+            "prd",
+            "diff",
+            "--v0",
+            str(v0_p),
+            "--curr",
+            str(v1_p),
+            "--judge-slice-out",
+            str(jslice_p),
+            "--theta",
+            "98.0",
+            "--json",
+        ],
+    )
+    assert d1.exit_code == 0, d1.output
+    d1_data = json.loads(d1.stdout)
+    assert d1_data["needs_semantic_judge"] is True
+    assert d1_data["is_converged"] is False
+
+    judgments_p = tmp_path / "judgments.json"
+    judgments_p.write_text(
+        json.dumps(
+            {
+                "round_num": 1,
+                "judgments": [
+                    {
+                        "schema_key": "modules[calc.py].functions[calc.py::add].responsibility",
+                        "entity_id": "calc.py::add",
+                        "aspect": "semantics",
+                        "comparison_kind": "both",
+                        "verdict": "EQUIVALENT",
+                        "rationale": "Same addition semantics",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    diff_html = repo / ".v0x" / "dual_diff_sem.html"
+    d2 = runner.invoke(
+        app,
+        [
+            "prd",
+            "diff",
+            "--v0",
+            str(v0_p),
+            "--curr",
+            str(v1_p),
+            "--judgments",
+            str(judgments_p),
+            "--theta",
+            "98.0",
+            "--html-out",
+            str(diff_html),
+            "--json",
+        ],
+    )
+    assert d2.exit_code == 0, d2.output
+    d2_data = json.loads(d2.stdout)
+    assert d2_data["is_converged"] is True
+    assert d2_data["field_alignment_stats"]["semantically_equivalent_keys"] == 1
+
+    diff_json_p = tmp_path / "final_diff.json"
+    diff_json_p.write_text(json.dumps(d2_data), encoding="utf-8")
+
+    # 5. Stage-3 freeze lock --sync-to . removes obsolete.py, syncs mul.py, keeps README.md, and freeze verify passes!
+    lock_p = repo / ".v0x" / "freeze_lock.json"
+    lk = runner.invoke(
+        app,
+        ["freeze", "lock", "--pure-dir", str(pure_dir), "--lock-file", str(lock_p), "--sync-to", str(repo), "--json"],
+    )
+    assert lk.exit_code == 0, lk.output
+    assert json.loads(lk.stdout)["deleted_obsolete_files"] == ["obsolete.py"]
+    assert not (repo / "obsolete.py").exists()
+    assert (repo / "mul.py").is_file()
+    assert (repo / "README.md").read_text(encoding="utf-8") == "# Human Docs\n"
+
+    vf = runner.invoke(app, ["freeze", "verify", "--target-dir", str(repo), "--lock-file", str(lock_p), "--json"])
+    assert vf.exit_code == 0, vf.output
+
+    # mindmap with --vn & --diff-report
+    mm_p = repo / ".v0x" / "final_mindmap.html"
+    mm = runner.invoke(
+        app,
+        [
+            "prd",
+            "mindmap",
+            "--v0",
+            str(v0_p),
+            "--vn",
+            str(v1_p),
+            "--diff-report",
+            str(diff_json_p),
+            "--source-dir",
+            str(repo),
+            "--html-out",
+            str(mm_p),
+            "--json",
+        ],
+    )
+    assert mm.exit_code == 0, mm.output
+    assert json.loads(mm.stdout)["audit_summary"]["alignment_score"] == 100.0
+
+    # 6. sandbox --strict-tests blocks hollow print('PASS') and --cleanup succeeds
+    hollow_sb = runner.invoke(
+        app,
+        [
+            "sandbox",
+            "--project-root",
+            str(repo),
+            "--pure-dir",
+            ".v0x/pure",
+            "--strict-tests",
+            "--command",
+            f"{sys.executable} -c \"print('PASS')\"",
+            "--json",
+        ],
+    )
+    assert hollow_sb.exit_code == 1
+    assert "NO_INVOCATION_OR_IMPORT" in json.loads(hollow_sb.stdout)["anti_fabrication_errors"]
+
+    cl_sb = runner.invoke(app, ["sandbox", "--cleanup", "--project-root", str(repo), "--json"])
+    assert cl_sb.exit_code == 0
+
+    # 7. setup --install-cli wires install_cli_binary cleanly
+    from unittest.mock import patch
+
+    fake_home = tmp_path / "fake_home"
+    fake_home.mkdir()
+    with patch("v0x.cli.install_cli_binary", return_value={"installer": "uv", "source": "demo"}) as mock_cli:
+        st_cli = runner.invoke(
+            app,
+            [
+                "setup",
+                "--global",
+                "--target",
+                "cursor",
+                "--install-cli",
+                "--home-dir",
+                str(fake_home),
+                "--json",
+            ],
+        )
+    assert st_cli.exit_code == 0, st_cli.output
+    st_data = json.loads(st_cli.stdout)
+    assert st_data["cli_install"]["installer"] == "uv"
+    assert ".cursor/skills/v0x/SKILL.md" in st_data["installed"]
+    mock_cli.assert_called_once()
+

@@ -9,6 +9,7 @@ from tree_sitter import Language, Node
 import tree_sitter_rust
 
 from v0x.adapters.base import (
+    ByteEdit,
     ExtractedEntity,
     ModulePreambleInfo,
     TypeFieldsInfo,
@@ -22,6 +23,7 @@ from v0x.adapters.treesitter_adapter import (
 )
 
 _RUST_LANGUAGE = Language(tree_sitter_rust.language())
+_RUST_INLINE_TEST_ATTR_RE = re.compile(r"#\[\s*(?:cfg\s*\(\s*test\s*\)|(?:\w+::)*test\b)")
 
 
 def _rust_simple_ident(raw: str) -> str:
@@ -59,6 +61,44 @@ class RustAdapter(TreeSitterAdapter):
         norm = file_relpath.replace("\\", "/")
         parts = norm.split("/")
         return any(seg == "tests" for seg in parts[:-1]) or parts[-1].endswith("_test.rs")
+
+    def _extra_strip_edits(self, root: Node, source_bytes: bytes, file_relpath: str) -> list[ByteEdit]:
+        if file_relpath.startswith("<") or self.is_bundled_test_file(file_relpath, source_bytes):
+            return []
+        edits: list[ByteEdit] = []
+
+        def _scan_container(container: Node) -> None:
+            children = list(container.children)
+            i = 0
+            n = len(children)
+            while i < n:
+                ch = children[i]
+                if ch.type == "attribute_item":
+                    attr_start = ch.start_byte
+                    is_test_item = False
+                    j = i
+                    while j < n and children[j].type in ("attribute_item", "line_comment", "block_comment"):
+                        if children[j].type == "attribute_item":
+                            txt = source_bytes[children[j].start_byte : children[j].end_byte].decode(
+                                "utf-8", errors="replace"
+                            )
+                            if _RUST_INLINE_TEST_ATTR_RE.search(txt):
+                                is_test_item = True
+                        j += 1
+                    if is_test_item and j < n and children[j].type in ("mod_item", "function_item"):
+                        span_end = children[j].end_byte
+                        nl_count = source_bytes[attr_start:span_end].count(b"\n")
+                        edits.append(ByteEdit(attr_start, span_end, b"\n" * nl_count))
+                        i = j + 1
+                        continue
+                if ch.type == "mod_item":
+                    body = ch.child_by_field_name("body")
+                    if body is not None:
+                        _scan_container(body)
+                i += 1
+
+        _scan_container(root)
+        return edits
 
     def detect_ast_skip_markers(self, source_bytes: bytes, file_relpath: str = "") -> list[str]:
         normalized = decode_and_normalize_source(source_bytes, file_relpath or "<rust>")

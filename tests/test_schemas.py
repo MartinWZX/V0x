@@ -13,20 +13,16 @@ from v0x.core.schemas import (
     FreezeLockRecord,
     FunctionSpec,
     HookExecutionResult,
-    MilestonePublishRecord,
-    MockInspectionResult,
     ModuleFreezeRecord,
     ModuleSpec,
     PRDSpec,
-    PatchWorkOrder,
     PrivacyScanReport,
     PrivacyViolation,
-    SessionManifest,
-    TestCaseExecution,
-    TestTier,
-    TierTestReport,
+    SchemaFieldAlignmentStats,
+    SemanticJudgmentBatch,
+    SemanticJudgmentItem,
+    SemanticVerdict,
     TypeContainerSpec,
-    canonical_prd_sha256,
     extract_base_symbol_name,
 )
 
@@ -114,11 +110,9 @@ def test_module_spec_local_invariants() -> None:
         )
 
 
-def test_prd_spec_referential_integrity_and_canonical_hash() -> None:
+def test_prd_spec_referential_integrity() -> None:
     prd = _sample_prd()
-    h1 = canonical_prd_sha256(prd)
-    h2 = canonical_prd_sha256(PRDSpec.model_validate(prd.model_dump()))
-    assert h1 == h2 and len(h1) == 64
+    assert prd.version_tag == "v0"
 
     # Empty negative_boundaries forbidden for v0, allowed for baseline
     with pytest.raises(ValidationError):
@@ -185,111 +179,45 @@ def test_entity_fingerprint_prefix_invariants() -> None:
         )
 
 
-def test_tier_test_report_and_patch_contracts() -> None:
-    mock_ok = MockInspectionResult(
-        has_stub_or_empty_impl=False,
-        has_hardcoded_mock_return=False,
-        has_unimplemented_branch=False,
-        evidence="real code",
+def test_semantic_judgment_batch_and_field_stats() -> None:
+    j1 = SemanticJudgmentItem(
+        schema_key="modules[calc.py].functions[calc.py::add].responsibility",
+        entity_id="calc.py::add",
+        aspect="semantics",
+        comparison_kind="vertical",
+        verdict=SemanticVerdict.EQUIVALENT,
+        rationale="Equivalent integer addition phrasing",
     )
-    tc1 = TestCaseExecution(
-        case_id="c1",
-        description="pass",
-        sandbox_receipt_id="r1",
-        observed_exit_code=0,
-        verbatim_output_substring="OK_1",
-        expects_nonzero_exit=False,
-        concrete_input="2,3",
-        expected_output="5",
-        actual_output="5",
-        passed=True,
+    j2 = SemanticJudgmentItem(
+        schema_key="business_goal",
+        verdict=SemanticVerdict.EQUIVALENT,
+        comparison_kind="both",
     )
-    report = TierTestReport(
-        tier=TestTier.T1_FUNCTION,
-        target_entity_id="app/calc.py::add",
-        language="python",
-        closure_hash="ch1",
-        contract_hash="ct1",
-        mock_inspection=mock_ok,
-        test_cases=[tc1],
-        overall_passed=True,
-    )
-    assert report.overall_passed
+    batch = SemanticJudgmentBatch(round_num=1, judgments=[j1, j2])
+    assert len(batch.judgments) == 2
 
-    # Duplicate substring on same receipt rejected
-    tc2 = tc1.model_copy(update={"case_id": "c2"})
+    # Missing both schema_key and entity_id rejected
     with pytest.raises(ValidationError):
-        TierTestReport(
-            tier=TestTier.T1_FUNCTION,
-            target_entity_id="app/calc.py::add",
-            language="python",
-            closure_hash="ch1",
-            contract_hash="ct1",
-            mock_inspection=mock_ok,
-            test_cases=[tc1, tc2],
-            overall_passed=True,
-        )
+        SemanticJudgmentItem(verdict=SemanticVerdict.EQUIVALENT)
 
-    # PatchWorkOrder cannot have empty both allowlists or overlap
+    # Non-EQUIVALENT without rationale rejected
     with pytest.raises(ValidationError):
-        PatchWorkOrder(
-            round_num=1,
-            base_worktree_relpath=".v0x/wt/s1",
-            base_commit_sha="abcdef1",
-            allowed_write_relpaths=[],
-            allowed_delete_relpaths=[],
-            frozen_entity_ids=[],
-            failed_test_reports=[],
-            vertical_diffs=[],
-            action_items=["fix"],
-        )
+        SemanticJudgmentItem(schema_key="business_goal", verdict=SemanticVerdict.CONFLICT, rationale="   ")
+
+    # Duplicate key rejected
+    with pytest.raises(ValidationError):
+        SemanticJudgmentBatch(round_num=1, judgments=[j1, j1])
+
+    stats = SchemaFieldAlignmentStats(
+        total_keys=10,
+        matched_keys=10,
+        semantically_equivalent_keys=3,
+        field_alignment_percent=100.0,
+    )
+    assert stats.semantically_equivalent_keys == 3
 
 
-def test_milestone_publish_record_remote_url_validation() -> None:
-    def _make(url: str) -> MilestonePublishRecord:
-        return MilestonePublishRecord(
-            milestone_id="m0",
-            tag_name="v0.0.1-m0",
-            commit_sha="1234567890abcdef",
-            remote_repo_url=url,
-            tests_passed_count=10,
-            privacy_scan_passed=True,
-            pii_and_local_path_scrubbed=True,
-            summary="M0",
-        )
-
-    # Valid sanitized URLs
-    assert _make("https://github.com/org/repo.git").remote_repo_url.startswith("https://")
-    assert _make("ssh://git@github.com/org/repo.git").remote_repo_url.startswith("ssh://")
-    assert _make("git@github.com:org/repo.git").remote_repo_url.startswith("git@")
-    assert _make("u@github.com:o/r.git").remote_repo_url == "u@github.com:o/r.git"
-    assert _make("local://redacted-bare-repo").remote_repo_url == "local://redacted-bare-repo"
-
-    # Dynamically assembled invalid URLs (zero self-matching literals)
-    tok = "tok" + "123"
-    invalid_urls = [
-        "file" + "://" + "/tmp/bare.git",
-        "local://other-repo",
-        "https" + "://" + tok + "@github.com/org/repo.git",
-        "https://github.com/org/repo.git?" + "token=" + tok,
-        "https://github.com/org/repo.git#frag",
-        "ssh" + "://u:p" + "@github.com/org/repo.git",
-        "git" + "://u" + "@github.com/org/repo.git",
-        "u:p" + "@github.com:o/r.git",
-        "git" + "@:org/r.git",
-        "github.com:",
-        "/tmp/bare.git",
-        "./bare.git",
-        "bare.git",
-        "C" + ":/repos/bare.git",
-        "C" + ":\\repos\\bare.git",
-    ]
-    for bad in invalid_urls:
-        with pytest.raises(ValidationError, match="MilestonePublishRecord"):
-            _make(bad)
-
-
-def test_freeze_manifest_and_privacy_severity_schemas() -> None:
+def test_freeze_and_privacy_severity_schemas() -> None:
     lock = FreezeLockRecord(
         pure_tree_hash="a" * 64,
         functional_assets_hash="b" * 64,
@@ -298,9 +226,6 @@ def test_freeze_manifest_and_privacy_severity_schemas() -> None:
         entity_self_hashes={"calc.py::add": "d" * 64},
     )
     assert lock.source_files == ["calc.py"]
-
-    manifest = SessionManifest(session_id="s1", mode="audit", round_num=1)
-    assert manifest.mode == "audit"
 
     rec = ModuleFreezeRecord(module_id="calc.py", is_frozen=True, consecutive_unchanged_passed_rounds=2, frozen_at_round=2)
     assert rec.is_frozen is True
@@ -358,5 +283,3 @@ def test_version_fallback_without_dist_info(monkeypatch: pytest.MonkeyPatch) -> 
 
     monkeypatch.setattr(metadata, "version", _raise)
     assert v0x._resolve_version() == "0.2.0"
-
-

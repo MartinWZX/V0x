@@ -3,11 +3,8 @@
 from __future__ import annotations
 
 from enum import Enum
-import hashlib
-import json
 import re
 from typing import Any, Literal, Optional
-from urllib.parse import urlsplit
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -15,7 +12,6 @@ ExecutionMode = Literal["audit", "greenfield", "brownfield", "self_bootstrap"]
 
 DEFAULT_ALIGNMENT_THRESHOLD: float = 98.0
 DEFAULT_FREEZE_CONSECUTIVE_ROUNDS: int = 2
-DEFAULT_ARCHIVE_TESTS_DIR: str = "tests_v0x"
 PRD_SCHEMA_VERSION: str = "1.0"
 CANONICAL_PRD_TOP_KEYS: tuple[str, ...] = (
     "schema_version",
@@ -328,35 +324,14 @@ class PRDSpec(BaseModel):
         return self
 
 
-def canonical_prd_sha256(prd: PRDSpec) -> str:
-    """Compute canonical SHA-256 of PRDSpec independent of formatting or key order."""
-    canonical = json.dumps(prd.model_dump(mode="json"), sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
-
-
 def get_canonical_prd_json_schema() -> dict[str, Any]:
     """Return the single unified JSON Schema shared by PRD v0x and all reverse-engineered PRD vn."""
     return PRDSpec.model_json_schema()
 
 
 # ==========================================
-# 2. Hyperparameters, Hooks, Freezing & Session Manifest
+# 2. Hooks & Freezing
 # ==========================================
-
-
-class SessionHyperparams(BaseModel):
-    """Configurable session hyperparameters."""
-
-    alignment_threshold: float = Field(DEFAULT_ALIGNMENT_THRESHOLD, ge=0.0, le=100.0)
-    max_rounds: int = Field(6, ge=1, le=50)
-    stagnation_limit: int = Field(2, ge=1, le=20)
-    freeze_consecutive_rounds: int = Field(DEFAULT_FREEZE_CONSECUTIVE_ROUNDS, ge=1, le=10)
-    archive_tests_dir: str = Field(DEFAULT_ARCHIVE_TESTS_DIR)
-
-    @model_validator(mode="after")
-    def validate_archive_dir(self) -> "SessionHyperparams":
-        _assert_safe_relpath(self.archive_tests_dir, "测试归档目录")
-        return self
 
 
 class ModuleFreezeRecord(BaseModel):
@@ -380,19 +355,6 @@ class FreezeLockRecord(BaseModel):
     entity_self_hashes: dict[str, str] = Field(default_factory=dict)
 
 
-class SessionManifest(BaseModel):
-    """Lightweight JSON session metadata replacing the legacy SQLite state ledger."""
-
-    session_id: str
-    mode: ExecutionMode = "audit"
-    round_num: int = Field(0, ge=0)
-    hyperparams: SessionHyperparams = Field(default_factory=SessionHyperparams)
-    frozen_module_ids: list[str] = Field(default_factory=list)
-    prd_v0_path: Optional[str] = None
-    prd_latest_path: Optional[str] = None
-    freeze_lock_path: Optional[str] = None
-
-
 class HookExecutionResult(BaseModel):
     hook_name: str
     passed: bool
@@ -404,16 +366,6 @@ class HookExecutionResult(BaseModel):
         if self.passed and self.blocked_items:
             raise ValueError("HookExecutionResult 逻辑矛盾：存在 blocked_items 时严禁标记 passed=True")
         return self
-
-
-class ClarifyingQuestion(BaseModel):
-    question_id: str
-    target_entity_id: Optional[str] = None
-    category: Literal["trigger", "failure_retry", "concurrency", "boundary", "data_contract", "negative_scope"]
-    question: str
-    why_it_matters: str
-    suggested_options: list[str] = Field(default_factory=list)
-    recommended_option: Optional[str] = Field(None, description="本轮反问唯一推荐建议")
 
 
 # ==========================================
@@ -470,15 +422,6 @@ class EntityFingerprint(BaseModel):
         return self
 
 
-class TestTier(str, Enum):
-    __test__ = False
-    T1_FUNCTION = "T1_FUNCTION"
-    T2_TYPE_CONTAINER = "T2_TYPE_CONTAINER"
-    T3_CROSS_MODULE = "T3_CROSS_MODULE"
-    T4_MODULE = "T4_MODULE"
-    T5_PROJECT_E2E = "T5_PROJECT_E2E"
-
-
 class SandboxExecutionReceipt(BaseModel):
     receipt_id: str
     session_id: str
@@ -506,80 +449,8 @@ class SandboxExecutionReceipt(BaseModel):
         return self
 
 
-class TestCaseExecution(BaseModel):
-    __test__ = False
-    case_id: str
-    description: str
-    sandbox_receipt_id: str
-    observed_exit_code: int
-    verbatim_output_substring: str = Field(..., min_length=1)
-    expects_nonzero_exit: bool = False
-    concrete_input: str
-    expected_output: str
-    actual_output: str
-    passed: bool
-
-    @model_validator(mode="after")
-    def enforce_non_blank_substring(self) -> "TestCaseExecution":
-        if not self.verbatim_output_substring.strip():
-            raise ValueError(f"TestCaseExecution ({self.case_id}) verbatim_output_substring 严禁为空白字符串")
-        return self
-
-
-class MockInspectionResult(BaseModel):
-    has_stub_or_empty_impl: bool
-    has_hardcoded_mock_return: bool
-    has_unimplemented_branch: bool
-    evidence: str
-
-
-class TierTestReport(BaseModel):
-    tier: TestTier
-    target_entity_id: str
-    language: str
-    closure_hash: str
-    contract_hash: str
-    cache_hit: bool = False
-    mock_inspection: MockInspectionResult
-    test_cases: list[TestCaseExecution] = Field(..., min_length=1)
-    overall_passed: bool
-    failure_root_cause: Optional[str] = None
-
-    @model_validator(mode="after")
-    def enforce_overall_passed_and_distinct_citations(self) -> "TierTestReport":
-        has_mock = (
-            self.mock_inspection.has_stub_or_empty_impl
-            or self.mock_inspection.has_hardcoded_mock_return
-            or self.mock_inspection.has_unimplemented_branch
-        )
-        all_cases_passed = all(c.passed for c in self.test_cases)
-        expected_overall = (not has_mock) and all_cases_passed
-        if self.overall_passed != expected_overall:
-            raise ValueError(
-                f"overall_passed={self.overall_passed} 与实测证据矛盾（has_mock={has_mock}, all_cases_passed={all_cases_passed}）"
-            )
-        seen_case_ids: set[str] = set()
-        seen_by_receipt: dict[str, set[str]] = {}
-        for c in self.test_cases:
-            if c.case_id in seen_case_ids:
-                raise ValueError(f"TierTestReport.test_cases 包含重复的 case_id: {c.case_id!r}")
-            seen_case_ids.add(c.case_id)
-            if c.passed and ((c.observed_exit_code == 0) == c.expects_nonzero_exit):
-                raise ValueError(
-                    f"通过用例 ({c.case_id}) 的 observed_exit_code={c.observed_exit_code} 与 expects_nonzero_exit={c.expects_nonzero_exit} 矛盾"
-                )
-            sub = c.verbatim_output_substring.strip()
-            bucket = seen_by_receipt.setdefault(c.sandbox_receipt_id, set())
-            if sub in bucket:
-                raise ValueError(
-                    f"同一回执 ({c.sandbox_receipt_id}) 被多条用例重复引用相同 verbatim_output_substring: {sub!r}"
-                )
-            bucket.add(sub)
-        return self
-
-
 # ==========================================
-# 4. Semantic Judging, Dual-Diff & Patch Work Order
+# 4. Semantic Judging & Dual-Diff
 # ==========================================
 
 
@@ -591,30 +462,37 @@ class SemanticVerdict(str, Enum):
 
 
 class SemanticJudgmentItem(BaseModel):
-    entity_id: str
-    aspect: Literal["semantics", "positive_boundary", "negative_boundary", "signature_equivalence"]
+    schema_key: Optional[str] = None
+    entity_id: str = ""
+    aspect: Literal["semantics", "positive_boundary", "negative_boundary", "signature_equivalence"] = "semantics"
+    comparison_kind: Literal["vertical", "horizontal", "both"] = "both"
     verdict: SemanticVerdict
-    rationale: str
+    rationale: str = ""
 
     @model_validator(mode="after")
-    def enforce_rationale_for_non_equivalent(self) -> "SemanticJudgmentItem":
+    def enforce_judgment_invariants(self) -> "SemanticJudgmentItem":
+        has_key = bool(self.schema_key and self.schema_key.strip())
+        has_ent = bool(self.entity_id and self.entity_id.strip())
+        if not (has_key or has_ent):
+            raise ValueError("SemanticJudgmentItem 必须提供非空 schema_key 或 entity_id")
         if self.verdict != SemanticVerdict.EQUIVALENT and not self.rationale.strip():
-            raise ValueError(f"非 EQUIVALENT 裁决 ({self.entity_id}, {self.aspect}) 必须提供非空 rationale")
+            target = self.schema_key or self.entity_id
+            raise ValueError(f"非 EQUIVALENT 裁决 ({target}, {self.aspect}) 必须提供非空 rationale")
         return self
 
 
 class SemanticJudgmentBatch(BaseModel):
-    round_num: int = Field(..., ge=1)
+    round_num: int = Field(1, ge=1)
     chunk_id: str = Field("chunk-0")
     judgments: list[SemanticJudgmentItem]
 
     @model_validator(mode="after")
     def enforce_unique_judgment_pairs(self) -> "SemanticJudgmentBatch":
-        seen: set[tuple[str, str]] = set()
+        seen: set[tuple[str, str, str, str]] = set()
         for item in self.judgments:
-            key = (item.entity_id, item.aspect)
+            key = (item.schema_key or "", item.entity_id, item.aspect, item.comparison_kind)
             if key in seen:
-                raise ValueError(f"SemanticJudgmentBatch 包含重复判定二元组: {key}")
+                raise ValueError(f"SemanticJudgmentBatch 包含重复判定项: {key}")
             seen.add(key)
         return self
 
@@ -638,6 +516,7 @@ class SchemaFieldAlignmentStats(BaseModel):
 
     total_keys: int = Field(0, ge=0)
     matched_keys: int = Field(0, ge=0)
+    semantically_equivalent_keys: int = Field(0, ge=0)
     added_keys: int = Field(0, ge=0)
     removed_keys: int = Field(0, ge=0)
     modified_keys: int = Field(0, ge=0)
@@ -673,7 +552,7 @@ class DualDiffReport(BaseModel):
     pure_round_tree_hash: Optional[str] = None
     stage_rank: int = Field(0, ge=0, le=7)
     fast_fail_triggered: bool = False
-    failed_tier: Optional[TestTier] = None
+    failed_tier: Optional[str] = None
     failed_entity_ids: list[str] = Field(default_factory=list)
     vertical_diff_vs_anchor: list[DiffItem] = Field(default_factory=list)
     horizontal_diff_vs_prev: list[DiffItem] = Field(default_factory=list)
@@ -705,36 +584,8 @@ class DualDiffReport(BaseModel):
         return self
 
 
-class PatchWorkOrder(BaseModel):
-    round_num: int = Field(..., ge=1)
-    base_worktree_relpath: str
-    base_commit_sha: str = Field(..., min_length=7)
-    allowed_write_relpaths: list[str] = Field(default_factory=list)
-    allowed_delete_relpaths: list[str] = Field(default_factory=list)
-    frozen_entity_ids: list[str]
-    failed_test_reports: list[TierTestReport]
-    vertical_diffs: list[DiffItem]
-    action_items: list[str]
-    field_diffs: list[SchemaFieldDiffItem] = Field(default_factory=list)
-
-    @model_validator(mode="after")
-    def validate_worktree_and_permissions(self) -> "PatchWorkOrder":
-        _assert_safe_relpath(self.base_worktree_relpath, "修补基线工作区")
-        if not (self.allowed_write_relpaths or self.allowed_delete_relpaths):
-            raise ValueError("PatchWorkOrder 的写白名单与删白名单不可同时为空")
-        for label, files in (("写白名单", self.allowed_write_relpaths), ("删白名单", self.allowed_delete_relpaths)):
-            if len(files) != len(set(files)):
-                raise ValueError(f"PatchWorkOrder.{label} 包含重复路径")
-            for fp in files:
-                _assert_safe_relpath(fp, label)
-        overlap = set(self.allowed_write_relpaths) & set(self.allowed_delete_relpaths)
-        if overlap:
-            raise ValueError(f"PatchWorkOrder 读写与删除白名单严禁重叠: {sorted(overlap)}")
-        return self
-
-
 # ==========================================
-# 5. Mindmap Visualization, Privacy Audit & Publish Record
+# 5. Mindmap Visualization & Privacy Audit
 # ==========================================
 
 
@@ -809,48 +660,4 @@ class PrivacyScanReport(BaseModel):
             self.warnings_count = actual_warnings
         if self.passed and actual_errors > 0:
             raise ValueError("PrivacyScanReport 逻辑矛盾：存在 error 级 violations 时严禁标记 passed=True")
-        return self
-
-
-class MilestonePublishRecord(BaseModel):
-    milestone_id: str
-    tag_name: str
-    commit_sha: str
-    remote_repo_url: str
-    tests_passed_count: int = Field(..., ge=0)
-    privacy_scan_passed: bool
-    pii_and_local_path_scrubbed: bool
-    summary: str
-
-    @model_validator(mode="after")
-    def validate_sanitized_remote_url(self) -> "MilestonePublishRecord":
-        url = self.remote_repo_url.strip()
-        if not url:
-            raise ValueError("MilestonePublishRecord.remote_repo_url 严禁为空白")
-        if "://" in url:
-            parsed = urlsplit(url)
-            if parsed.scheme not in ("http", "https", "ssh", "git", "local"):
-                raise ValueError(f"MilestonePublishRecord.remote_repo_url 禁止协议: {parsed.scheme!r}")
-            if parsed.scheme == "local" and url != "local://redacted-bare-repo":
-                raise ValueError("MilestonePublishRecord.remote_repo_url local 协议仅允许唯一常量 local://redacted-bare-repo")
-            if parsed.scheme in ("http", "https", "git") and "@" in parsed.netloc:
-                raise ValueError("MilestonePublishRecord.remote_repo_url 严禁包含 userinfo/Token 凭据")
-            if parsed.scheme == "ssh" and "@" in parsed.netloc and ":" in parsed.netloc.split("@", 1)[0]:
-                raise ValueError("MilestonePublishRecord.remote_repo_url SSH 地址严禁包含密码/Token 凭据")
-            if parsed.query or parsed.fragment:
-                raise ValueError("MilestonePublishRecord.remote_repo_url 严禁携带 query 或 fragment 参数（防 query 令牌泄露）")
-        else:
-            if (
-                url.startswith(("/", "~", "./", "../", "."))
-                or _is_windows_drive_path(url)
-                or "\\" in url
-                or ":" not in url
-            ):
-                raise ValueError("MilestonePublishRecord.remote_repo_url 严禁包含裸本机或相对文件系统路径")
-            if "@" in url and ":" in url.split("@", 1)[0]:
-                raise ValueError("MilestonePublishRecord.remote_repo_url SCP 风格地址严禁包含密码/Token 凭据")
-            host_part, repo_path = url.split(":", 1)
-            host_only = host_part.split("@", 1)[1] if "@" in host_part else host_part
-            if not host_only or not repo_path.strip():
-                raise ValueError("MilestonePublishRecord.remote_repo_url SCP 风格地址缺少合法主机名或仓库路径")
         return self

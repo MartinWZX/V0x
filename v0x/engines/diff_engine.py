@@ -1,4 +1,4 @@
-"""Full-repo reachable private helpers, cycle-safe call collapsing, 4D freeze closure, and Dual-Diff."""
+"""Full-repo reachable private helpers, cycle-safe call collapsing, key-level Dual-Diff, and PRD merging."""
 
 from __future__ import annotations
 
@@ -10,17 +10,13 @@ from typing import Any, Iterable, Literal, Optional, Sequence
 from v0x.core.schemas import (
     DiffItem,
     PRDSpec,
-    PatchWorkOrder,
     SchemaFieldAlignmentStats,
     SchemaFieldDiffItem,
+    SemanticJudgmentBatch,
     SemanticVerdict,
-    TierTestReport,
     extract_base_symbol_name,
 )
 from v0x.infra.ast_indexer import ASTIndex
-from v0x.infra.code_stripper import INFRA_MANIFEST_GLOBS, RUNTIME_STATIC_ASSET_GLOBS, matches_any_glob
-
-_MAX_COMPRESSED_VN_CHARS = 24_000
 
 
 def _collect_prd_entity_maps(
@@ -102,100 +98,6 @@ def collapse_private_helpers(
         else:
             collapsed_targets.add(callee)
     return collapsed_targets
-
-
-def _overload_group_key(entity_id: str, owner_type_id: str | None, file_path: str) -> tuple[str, str]:
-    scope = owner_type_id if owner_type_id else file_path
-    return (scope, extract_base_symbol_name(entity_id))
-
-
-def compute_full_repo_freeze_closure(
-    passed_entity_ids: Iterable[str],
-    ast_index: ASTIndex,
-    *,
-    redundant_entity_ids: set[str] | None = None,
-) -> list[str]:
-    """Compute leak-free full-repo 4D freeze closure via fixed-point recomputation from core_frozen.
-
-    Each fixed-point iteration recomputes `derived_helpers` fresh from `core_frozen` to eliminate
-    stale helper leakage when an upper-level container/module is demoted.
-    """
-    redundant = redundant_entity_ids or set()
-    core_frozen: set[str] = {
-        eid
-        for eid in passed_entity_ids
-        if eid in ast_index.entities and eid not in redundant
-    }
-
-    # Pre-index overload groups and container/module children
-    overload_groups: dict[tuple[str, str], list[str]] = {}
-    type_members: dict[str, list[str]] = {}
-    module_children: dict[str, list[str]] = {}
-
-    for eid, ent in ast_index.entities.items():
-        if eid in redundant:
-            continue
-        if ent.entity_type == "function":
-            gk = _overload_group_key(eid, ent.owner_type_id, ent.file_path)
-            overload_groups.setdefault(gk, []).append(eid)
-            if ent.owner_type_id:
-                type_members.setdefault(ent.owner_type_id, []).append(eid)
-            module_children.setdefault(ent.file_path, []).append(eid)
-        elif ent.entity_type == "type_container":
-            module_children.setdefault(ent.file_path, []).append(eid)
-
-    while True:
-        # Step 1: Recompute derived private helpers fresh from core_frozen (leak-free!)
-        derived_helpers = find_reachable_private_helpers(
-            core_frozen,
-            ast_index,
-            redundant_entity_ids=redundant,
-        )
-        working = set(core_frozen) | derived_helpers
-
-        # Step 2: Joint overload-group protection (if concrete member is frozen, protect all @overload stubs too)
-        changed_core = False
-        overload_additions: set[str] = set()
-        for _gk, members in overload_groups.items():
-            if len(members) <= 1:
-                continue
-            stubs = [m for m in members if "[overload#" in m]
-            concretes = [m for m in members if "[overload#" not in m]
-            if concretes and all(c in working for c in concretes):
-                overload_additions.update(stubs)
-            elif any(m in core_frozen for m in stubs) and not all(c in working for c in concretes):
-                # Do not freeze isolated stubs if their concrete implementation failed/not frozen
-                for st in stubs:
-                    if st in core_frozen:
-                        core_frozen.discard(st)
-                        changed_core = True
-        working |= overload_additions
-
-        # Step 3: Parent container & module hierarchical closure check
-        # If a type_container is in core_frozen but has an unfrozen concrete member, demote the container
-        for eid in list(core_frozen):
-            ent = ast_index.entities[eid]
-            if ent.entity_type == "type_container":
-                members = [
-                    m
-                    for m in type_members.get(eid, [])
-                    if not ast_index.entities[m].is_abstract_or_interface
-                ]
-                if any(m not in working for m in members):
-                    core_frozen.discard(eid)
-                    changed_core = True
-            elif ent.entity_type == "module":
-                children = [
-                    c
-                    for c in module_children.get(eid, [])
-                    if not ast_index.entities[c].is_abstract_or_interface
-                ]
-                if any(c not in working for c in children):
-                    core_frozen.discard(eid)
-                    changed_core = True
-
-        if not changed_core:
-            return sorted(working)
 
 
 def _find_live_private_entities(prd_ids: set[str], ast_idx: ASTIndex) -> set[str]:
@@ -491,32 +393,37 @@ def compute_prd_to_prd_diffs(
             )
         )
 
+    skip_neg_bound = (
+        current_prd.source_mode == "reverse_engineered"
+        and len(current_prd.boundaries.negative_boundaries) == 0
+    )
     base_neg = set(base_prd.boundaries.negative_boundaries) if base_prd is not None else set()
     cur_neg = set(current_prd.boundaries.negative_boundaries)
-    for item in sorted(cur_neg - base_neg):
-        diffs.append(
-            DiffItem(
-                diff_id=_next_id(),
-                entity_id="project::negative_boundary",
-                aspect="negative_boundary",
-                verdict=SemanticVerdict.EQUIVALENT,
-                expected_spec=f"ABSENT in {base_tag}",
-                actual_spec=item,
-                rationale=f"Added negative boundary in {current_prd.version_tag}.",
+    if not skip_neg_bound:
+        for item in sorted(cur_neg - base_neg):
+            diffs.append(
+                DiffItem(
+                    diff_id=_next_id(),
+                    entity_id="project::negative_boundary",
+                    aspect="negative_boundary",
+                    verdict=SemanticVerdict.EQUIVALENT,
+                    expected_spec=f"ABSENT in {base_tag}",
+                    actual_spec=item,
+                    rationale=f"Added negative boundary in {current_prd.version_tag}.",
+                )
             )
-        )
-    for item in sorted(base_neg - cur_neg):
-        diffs.append(
-            DiffItem(
-                diff_id=_next_id(),
-                entity_id="project::negative_boundary",
-                aspect="negative_boundary",
-                verdict=SemanticVerdict.MISSING,
-                expected_spec=item,
-                actual_spec=f"REMOVED in {current_prd.version_tag}",
-                rationale=f"Removed negative boundary compared to {base_tag}.",
+        for item in sorted(base_neg - cur_neg):
+            diffs.append(
+                DiffItem(
+                    diff_id=_next_id(),
+                    entity_id="project::negative_boundary",
+                    aspect="negative_boundary",
+                    verdict=SemanticVerdict.MISSING,
+                    expected_spec=item,
+                    actual_spec=f"REMOVED in {current_prd.version_tag}",
+                    rationale=f"Removed negative boundary compared to {base_tag}.",
+                )
             )
-        )
 
     # 5. Cross-module flows diff
     base_flows = {f.flow_id: f for f in base_prd.cross_module_flows} if base_prd is not None else {}
@@ -549,161 +456,6 @@ def compute_prd_to_prd_diffs(
         )
 
     return diffs
-
-
-def build_compressed_vn_summary(vn_prd: PRDSpec, *, max_chars: int = _MAX_COMPRESSED_VN_CHARS) -> str:
-    """Build a compact <= 24,000 char architectural summary of vn for Agent 5 boundary checking."""
-    lines: list[str] = [
-        f"Project: {vn_prd.project_name} ({vn_prd.version_tag})",
-        f"Goal: {vn_prd.business_goal}",
-        f"Languages: {', '.join(vn_prd.target_languages)}",
-        f"Static Assets: {', '.join(vn_prd.required_static_assets) or 'none'}",
-        "Modules:",
-    ]
-    for mod in vn_prd.modules:
-        lines.append(f"- {mod.entity_id} [{mod.language}]: {mod.responsibility}")
-        if mod.dependencies:
-            lines.append(f"  deps: {', '.join(mod.dependencies)}")
-        for tc in mod.types:
-            mnames = [m.name for m in tc.methods]
-            lines.append(f"  type {tc.name} ({tc.kind}): {tc.responsibility} | methods={mnames}")
-        for fn in mod.functions:
-            lines.append(f"  fn {fn.name}: {fn.signature} — {fn.responsibility}")
-    if vn_prd.cross_module_flows:
-        lines.append("Flows:")
-        for fl in vn_prd.cross_module_flows:
-            lines.append(f"- {fl.flow_id}: {' -> '.join(fl.ordered_modules)}")
-    rendered = "\n".join(lines)
-    if len(rendered) > max_chars:
-        return rendered[: max_chars - 32] + "\n... [TRUNCATED_FOR_BUDGET]"
-    return rendered
-
-
-def _is_protected_asset_or_infra(relpath: str, v0_prd: PRDSpec) -> bool:
-    norm = relpath.replace("\\", "/")
-    if norm in set(v0_prd.required_static_assets):
-        return True
-    if matches_any_glob(norm, INFRA_MANIFEST_GLOBS):
-        return True
-    if matches_any_glob(norm, RUNTIME_STATIC_ASSET_GLOBS):
-        return True
-    return False
-
-
-def build_patch_work_order(
-    *,
-    round_num: int,
-    base_worktree_relpath: str,
-    base_commit_sha: str,
-    v0_prd: PRDSpec,
-    ast_index: ASTIndex,
-    failed_test_reports: Sequence[TierTestReport],
-    vertical_diffs: Sequence[DiffItem],
-    frozen_entity_ids: Sequence[str],
-    extra_action_items: Sequence[str] = (),
-    field_diffs: Sequence[SchemaFieldDiffItem] = (),
-) -> PatchWorkOrder:
-    """Build PatchWorkOrder with strictly disjoint write/delete allowlists and full 4D freeze list."""
-    frozen_set = set(frozen_entity_ids)
-    frozen_files = {
-        ast_index.entities[fid].file_path
-        for fid in frozen_set
-        if fid in ast_index.entities
-    }
-    v0_mod_files = {m.entity_id for m in v0_prd.modules}
-
-    write_files: set[str] = set()
-    delete_files: set[str] = set()
-    actions: list[str] = list(extra_action_items)
-
-    def _entity_to_file(eid: str) -> str | None:
-        if eid in ast_index.entities:
-            return ast_index.entities[eid].file_path
-        if "::" in eid:
-            head = eid.split("::", 1)[0]
-            if head not in ("flow", "project"):
-                return head
-        if eid in v0_mod_files:
-            return eid
-        return None
-
-    for rep in failed_test_reports:
-        fp = _entity_to_file(rep.target_entity_id)
-        if fp:
-            write_files.add(fp)
-        elif rep.tier.value in ("T3_CROSS_MODULE", "T5_PROJECT_E2E"):
-            write_files.update(v0_mod_files)
-        actions.append(
-            f"Fix failed {rep.tier.value} on {rep.target_entity_id}: {rep.failure_root_cause or 'test failure'}"
-        )
-
-    for diff in vertical_diffs:
-        fp = _entity_to_file(diff.entity_id)
-        if (
-            diff.verdict == SemanticVerdict.REDUNDANT
-            and fp is not None
-            and diff.entity_id == fp
-            and fp not in v0_mod_files
-            and fp not in frozen_files
-            and not _is_protected_asset_or_infra(fp, v0_prd)
-        ):
-            delete_files.add(fp)
-            actions.append(f"Delete redundant module file {fp} ({diff.rationale})")
-        elif fp is not None:
-            write_files.add(fp)
-            actions.append(f"Resolve {diff.verdict.value} ({diff.aspect}) on {diff.entity_id}: {diff.rationale}")
-        else:
-            # Project-level boundary diff may require updating v0 modules
-            write_files.update(v0_mod_files)
-            actions.append(f"Resolve project {diff.aspect} ({diff.entity_id}): {diff.rationale}")
-
-    # Enforce strict disjointness between write_files and delete_files (write wins if overlap)
-    delete_files -= write_files
-
-    # Ensure at least one allowlist is non-empty (fallback to all v0 module files)
-    if not write_files and not delete_files:
-        write_files.update(v0_mod_files)
-    for fd in field_diffs:
-        if fd.change_kind != "MATCHED":
-            actions.append(f"[{fd.schema_key}] {fd.change_kind}: {fd.base_value} -> {fd.current_value}")
-    if not actions:
-        actions.append("Align implementation with locked v0 specification.")
-
-    return PatchWorkOrder(
-        round_num=round_num,
-        base_worktree_relpath=base_worktree_relpath,
-        base_commit_sha=base_commit_sha,
-        allowed_write_relpaths=sorted(write_files),
-        allowed_delete_relpaths=sorted(delete_files),
-        frozen_entity_ids=sorted(frozen_set),
-        failed_test_reports=list(failed_test_reports),
-        vertical_diffs=list(vertical_diffs),
-        action_items=actions,
-        field_diffs=list(field_diffs),
-    )
-
-
-def compute_1hop_dependency_slice(
-    changed_files: Sequence[str],
-    ast_index: ASTIndex,
-) -> list[str]:
-    """Return changed_files union direct upstream & downstream 1-hop module dependencies."""
-    changed_set = {f.replace("\\", "/") for f in changed_files if f.strip()}
-    slice_set: set[str] = {
-        f for f in changed_set if f in ast_index.entities and f not in ast_index.empty_package_markers
-    }
-    # Direct downstream (imported by changed files)
-    for mod in list(slice_set):
-        for dep in ast_index.module_dependencies.get(mod, set()):
-            if dep in ast_index.entities and dep not in ast_index.empty_package_markers:
-                slice_set.add(dep)
-    # Direct upstream (modules importing changed files)
-    for mod, deps in ast_index.module_dependencies.items():
-        if mod in ast_index.empty_package_markers or mod not in ast_index.entities:
-            continue
-        if deps & changed_set:
-            slice_set.add(mod)
-    return sorted(slice_set)
 
 
 _SEMANTIC_FIELD_NAMES: frozenset[str] = frozenset(
@@ -917,18 +669,217 @@ def build_key_level_diff_slice_for_judge(
     stats: SchemaFieldAlignmentStats,
     *,
     max_items: int = 80,
-) -> str:
-    """Build a compact pre-aligned Schema key-level diff slice for Agent 4/5 semantic verification."""
-    payload = {
+) -> dict[str, Any]:
+    """Build a compact pre-aligned Schema key-level semantic diff slice for Agent 4 verification."""
+    v_sem = [
+        d.model_dump(mode="json")
+        for d in vertical_field_diffs
+        if d.requires_semantic_check and d.change_kind == "MODIFIED"
+    ][:max_items]
+    h_sem = [
+        d.model_dump(mode="json")
+        for d in horizontal_field_diffs
+        if d.requires_semantic_check and d.change_kind == "MODIFIED"
+    ][:max_items]
+    return {
+        "needs_semantic_judge": bool(v_sem or h_sem),
         "field_alignment_stats": stats.model_dump(mode="json"),
-        "vertical_vs_anchor_changed_keys": [
-            d.model_dump(mode="json") for d in vertical_field_diffs[:max_items]
-        ],
-        "horizontal_vs_prev_changed_keys": [
-            d.model_dump(mode="json") for d in horizontal_field_diffs[:max_items]
-        ],
+        "vertical_vs_anchor_changed_keys": v_sem,
+        "horizontal_vs_prev_changed_keys": h_sem,
     }
-    return json.dumps(payload, indent=2, ensure_ascii=False)
+
+
+def apply_semantic_judgments(
+    batch: SemanticJudgmentBatch,
+    *,
+    vertical_field_diffs: Sequence[SchemaFieldDiffItem],
+    vertical_stats: SchemaFieldAlignmentStats,
+    vertical_diffs: Sequence[DiffItem],
+    horizontal_field_diffs: Sequence[SchemaFieldDiffItem],
+    horizontal_diffs: Sequence[DiffItem],
+) -> tuple[
+    list[SchemaFieldDiffItem],
+    SchemaFieldAlignmentStats,
+    list[DiffItem],
+    list[SchemaFieldDiffItem],
+    list[DiffItem],
+]:
+    """Apply Agent 4 EQUIVALENT rulings ONLY to free-text semantic fields (never overriding structural/stub diffs)."""
+    equiv_keys_by_kind: dict[str, set[str]] = {"vertical": set(), "horizontal": set()}
+    equiv_ent_aspect_by_kind: dict[str, set[tuple[str, str]]] = {"vertical": set(), "horizontal": set()}
+
+    for item in batch.judgments:
+        if item.verdict != SemanticVerdict.EQUIVALENT:
+            continue
+        kinds = ("vertical", "horizontal") if item.comparison_kind == "both" else (item.comparison_kind,)
+        for k in kinds:
+            if item.schema_key:
+                equiv_keys_by_kind[k].add(item.schema_key)
+            if item.entity_id:
+                equiv_ent_aspect_by_kind[k].add((item.entity_id, item.aspect))
+
+    def _field_aspect(fname: str) -> str:
+        if fname == "signature":
+            return "signature_equivalence"
+        if fname == "positive_boundaries":
+            return "positive_boundary"
+        if fname == "negative_boundaries":
+            return "negative_boundary"
+        return "semantics"
+
+    def _reconcile_fields(
+        items: Sequence[SchemaFieldDiffItem],
+        kind: str,
+    ) -> tuple[list[SchemaFieldDiffItem], set[str], int]:
+        remaining: list[SchemaFieldDiffItem] = []
+        reconciled_entities: set[str] = set()
+        reconciled_count = 0
+        key_set = equiv_keys_by_kind[kind]
+        ea_set = equiv_ent_aspect_by_kind[kind]
+        for fd in items:
+            eligible = fd.requires_semantic_check and fd.change_kind == "MODIFIED"
+            matched = eligible and (
+                fd.schema_key in key_set
+                or (fd.entity_id, _field_aspect(fd.field_name)) in ea_set
+            )
+            if matched:
+                reconciled_count += 1
+                reconciled_entities.add(fd.entity_id)
+            else:
+                remaining.append(fd)
+        return remaining, reconciled_entities, reconciled_count
+
+    def _reconcile_diffs(
+        diffs: Sequence[DiffItem],
+        remaining_fields: Sequence[SchemaFieldDiffItem],
+        reconciled_entities: set[str],
+        kind: str,
+    ) -> list[DiffItem]:
+        unresolved_entities = {fd.entity_id for fd in remaining_fields}
+        ea_set = equiv_ent_aspect_by_kind[kind]
+        out: list[DiffItem] = []
+        for d in diffs:
+            # Structural, dependency, and stub violations can NEVER be overridden by semantic judgments!
+            if d.aspect in ("structure", "dependency", "evolution_delta"):
+                out.append(d)
+                continue
+            if d.actual_spec == "STUB_OR_UNIMPLEMENTED_BODY":
+                out.append(d)
+                continue
+            is_boundary_aspect = d.aspect in ("positive_boundary", "negative_boundary")
+            if not is_boundary_aspect and d.verdict not in (SemanticVerdict.CONFLICT, SemanticVerdict.EQUIVALENT):
+                out.append(d)
+                continue
+            mapped_aspect = "signature_equivalence" if d.aspect == "signature" else d.aspect
+            directly_judged = (d.entity_id, mapped_aspect) in ea_set
+            fully_reconciled_by_fields = (
+                d.entity_id in reconciled_entities and d.entity_id not in unresolved_entities
+            )
+            if directly_judged or fully_reconciled_by_fields:
+                continue
+            out.append(d)
+        return out
+
+    rem_v_fields, v_rec_ents, v_equiv_cnt = _reconcile_fields(vertical_field_diffs, "vertical")
+    rem_h_fields, h_rec_ents, _h_equiv_cnt = _reconcile_fields(horizontal_field_diffs, "horizontal")
+
+    rem_v_diffs = _reconcile_diffs(vertical_diffs, rem_v_fields, v_rec_ents, "vertical")
+    rem_h_diffs = _reconcile_diffs(horizontal_diffs, rem_h_fields, h_rec_ents, "horizontal")
+
+    new_matched = vertical_stats.matched_keys + v_equiv_cnt
+    new_modified = max(0, vertical_stats.modified_keys - v_equiv_cnt)
+    new_sem_equiv = vertical_stats.semantically_equivalent_keys + v_equiv_cnt
+    total = vertical_stats.total_keys
+    new_pct = 100.0 if total == 0 else round((new_matched / total) * 100.0, 2)
+    new_v_stats = SchemaFieldAlignmentStats(
+        total_keys=total,
+        matched_keys=new_matched,
+        semantically_equivalent_keys=new_sem_equiv,
+        added_keys=vertical_stats.added_keys,
+        removed_keys=vertical_stats.removed_keys,
+        modified_keys=new_modified,
+        field_alignment_percent=new_pct,
+    )
+    return rem_v_fields, new_v_stats, rem_v_diffs, rem_h_fields, rem_h_diffs
+
+
+def merge_prd_specs(
+    base_prd: PRDSpec,
+    patch_prds: Sequence[PRDSpec],
+    *,
+    deleted_modules: Iterable[str] = (),
+    version_tag: str,
+    source_mode: Optional[str] = None,
+) -> PRDSpec:
+    """Deterministically splice module-level reverse PRD patches and prune deleted modules."""
+    mod_map = {m.entity_id: m.model_copy(deep=True) for m in base_prd.modules}
+    del_set = {d.strip().replace("\\", "/") for d in deleted_modules if d.strip()}
+    for del_id in del_set:
+        mod_map.pop(del_id, None)
+
+    for patch in patch_prds:
+        for mod in patch.modules:
+            if mod.entity_id not in del_set:
+                mod_map[mod.entity_id] = mod.model_copy(deep=True)
+
+    if not mod_map:
+        raise ValueError("Merged PRDSpec must contain at least one surviving module.")
+
+    surviving_mod_ids = set(mod_map.keys())
+    surviving_callables_or_types: set[str] = set()
+    for mod in mod_map.values():
+        for fn in mod.functions:
+            surviving_callables_or_types.add(fn.entity_id)
+        for tc in mod.types:
+            surviving_callables_or_types.add(tc.entity_id)
+            for meth in tc.methods:
+                surviving_callables_or_types.add(meth.entity_id)
+
+    cleaned_modules = []
+    for mid in sorted(mod_map.keys()):
+        mod = mod_map[mid]
+        mod.dependencies = [d for d in mod.dependencies if d in surviving_mod_ids and d != mid]
+        for fn in mod.functions:
+            fn.calls = [c for c in fn.calls if c in surviving_callables_or_types]
+        for tc in mod.types:
+            for meth in tc.methods:
+                meth.calls = [c for c in meth.calls if c in surviving_callables_or_types]
+        cleaned_modules.append(mod)
+
+    target_langs = sorted({m.language for m in cleaned_modules})
+
+    assets: list[str] = []
+    seen_assets: set[str] = set()
+    for src_prd in (base_prd, *patch_prds):
+        for a in src_prd.required_static_assets:
+            if a not in surviving_mod_ids and a not in seen_assets:
+                seen_assets.add(a)
+                assets.append(a)
+
+    flow_map = {fl.flow_id: fl.model_copy(deep=True) for fl in base_prd.cross_module_flows}
+    for patch in patch_prds:
+        for fl in patch.cross_module_flows:
+            flow_map[fl.flow_id] = fl.model_copy(deep=True)
+    cleaned_flows = [
+        fl
+        for _fid, fl in sorted(flow_map.items())
+        if len(fl.ordered_modules) >= 2 and all(m in surviving_mod_ids for m in fl.ordered_modules)
+    ]
+
+    effective_mode = source_mode or (patch_prds[-1].source_mode if patch_prds else base_prd.source_mode)
+    return PRDSpec(
+        schema_version=base_prd.schema_version,
+        version_tag=version_tag,
+        source_mode=effective_mode,  # type: ignore[arg-type]
+        project_name=base_prd.project_name,
+        target_languages=target_langs,
+        business_goal=base_prd.business_goal,
+        boundaries=base_prd.boundaries.model_copy(deep=True),
+        modules=cleaned_modules,
+        required_static_assets=assets,
+        cross_module_flows=cleaned_flows,
+        e2e_acceptance_scenarios=list(base_prd.e2e_acceptance_scenarios),
+    )
 
 
 def compute_alignment_score(
@@ -955,27 +906,3 @@ def compute_alignment_score(
     score = max(0.0, (total_checks - penalties) / total_checks) * 100.0
     # Strictly < 100.0 whenever any vertical diff remains
     return round(min(99.99, score), 2)
-
-
-def compute_evolution_work_order(
-    *,
-    base_worktree_relpath: str,
-    base_commit_sha: str,
-    v0_prd: PRDSpec,
-    baseline_ast: ASTIndex,
-) -> PatchWorkOrder | None:
-    """Compute initial brownfield/self_bootstrap evolution PatchWorkOrder (returns None if zero delta)."""
-    evolution_diffs = compute_structural_diffs(v0_prd, baseline_ast, is_evolution=True)
-    if not evolution_diffs:
-        return None
-    return build_patch_work_order(
-        round_num=1,
-        base_worktree_relpath=base_worktree_relpath,
-        base_commit_sha=base_commit_sha,
-        v0_prd=v0_prd,
-        ast_index=baseline_ast,
-        failed_test_reports=[],
-        vertical_diffs=evolution_diffs,
-        frozen_entity_ids=[],
-        extra_action_items=["Apply initial evolution delta from brownfield baseline to locked v0."],
-    )

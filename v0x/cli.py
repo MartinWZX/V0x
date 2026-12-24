@@ -16,20 +16,31 @@ from v0x import __version__
 from v0x.core.schemas import (
     DEFAULT_ALIGNMENT_THRESHOLD,
     DEFAULT_FREEZE_CONSECUTIVE_ROUNDS,
+    DiffItem,
     DualDiffReport,
     FreezeLockRecord,
     MindmapNodeMeta,
     ModuleFreezeRecord,
     PRDSpec,
+    SemanticJudgmentBatch,
+    SemanticVerdict,
     get_canonical_prd_json_schema,
 )
 from v0x.engines.diff_engine import (
+    apply_semantic_judgments,
+    build_key_level_diff_slice_for_judge,
     compute_alignment_score,
     compute_prd_to_prd_diffs,
     compute_schema_field_diffs,
     compute_structural_diffs,
+    merge_prd_specs,
 )
-from v0x.engines.test_runner import SandboxError, run_sandbox_command
+from v0x.engines.test_runner import (
+    SandboxError,
+    cleanup_session_sandbox,
+    evaluate_receipt_anti_fabrication,
+    run_sandbox_command,
+)
 from v0x.engines.visualizer import (
     VisualizerError,
     render_dual_diff_html,
@@ -41,18 +52,32 @@ from v0x.infra.ast_indexer import (
     compute_changed_modules_since,
     index_repository_ast,
 )
-from v0x.infra.code_stripper import StripError, strip_workspace_to_pure
-from v0x.infra.hooks import post_strip_syntax_hook
+from v0x.infra.code_stripper import (
+    StripError,
+    detect_stub_entities,
+    detect_workspace_entry_state,
+    strip_workspace_to_pure,
+)
+from v0x.infra.hooks import (
+    post_strip_syntax_hook,
+    verify_freeze_lock_hook,
+    verify_frozen_modules_hook,
+)
 from v0x.infra.privacy_scanner import scan_paths, scan_repository_privacy, scan_staged_index
 from v0x.infra.worktree_manager import (
     WorktreeError,
+    commit_worktree_changes,
     create_worktree,
+    ensure_git_repo_with_head,
     ensure_v0x_info_exclude,
-    head_sha,
+    resolve_main_repo_root,
+    sync_pure_baseline_to_target,
     sync_pure_dir_to_worktree,
 )
 from v0x.integrations.skill_installer import (
+    DEFAULT_CLI_SOURCE,
     SkillInstallError,
+    install_cli_binary,
     install_skill,
     setup_global,
     teardown_global,
@@ -66,12 +91,12 @@ app = typer.Typer(
 )
 prd_app = typer.Typer(
     name="prd",
-    help="Unified PRD Schema export, validation, key-level dual diff, and read-only HTML mindmap rendering.",
+    help="Unified PRD Schema export, validation, merge, key-level dual diff, and read-only HTML mindmap rendering.",
     no_args_is_help=True,
 )
 freeze_app = typer.Typer(
     name="freeze",
-    help="Per-module stability freeze tracking and Stage-3 Hook 4 canonical AST zero-drift verification.",
+    help="Per-module stability freeze tracking, Stage-3 sync/lock, and Hook 4 canonical AST zero-drift verification.",
     no_args_is_help=True,
 )
 app.add_typer(prd_app, name="prd")
@@ -156,20 +181,32 @@ def _display_path(target: Path, base: Path) -> str:
 
 @app.command("strip")
 def strip_cmd(
-    project_root: Path = typer.Option(Path("."), "--project-root", help="Source project root directory."),
+    project_root: Path = typer.Option(Path("."), "--project-root", help="Source project root or pure-baseline worktree."),
     output_dir: Optional[Path] = typer.Option(
-        None, "--output-dir", help="Destination pure-code directory (defaults to <project-root>/.v0x/pure)."
+        None, "--output-dir", help="Destination pure-code directory (defaults to <main-repo>/.v0x/pure)."
     ),
     archive_tests_dir: Optional[Path] = typer.Option(
         None,
         "--archive-tests-dir",
         help="Optional directory to preserve original bundled tests (e.g., .v0x/tests-sandbox/legacy).",
     ),
+    detect_only: bool = typer.Option(
+        False, "--detect-only", help="Read-only probe to auto-detect Entry A (greenfield) vs Entry B (brownfield)."
+    ),
+    allow_empty: bool = typer.Option(
+        False, "--allow-empty", help="Allow empty source set (used to initialize Entry A greenfield pure-baseline worktree)."
+    ),
     worktree: bool = typer.Option(
-        False, "--worktree", help="Also create/update an isolated `pure-baseline` Git worktree."
+        False, "--worktree", help="Create/update isolated `pure-baseline` Git worktree (auto-bootstraps Git if needed)."
+    ),
+    sync_worktree: bool = typer.Option(
+        False, "--sync-worktree", help="Sync purified code back into the active pure-baseline worktree (in-place purification)."
     ),
     worktree_branch: str = typer.Option(
         "v0x/pure-baseline", "--worktree-branch", help="Branch name for --worktree mode."
+    ),
+    commit_message: Optional[str] = typer.Option(
+        None, "--commit-message", help="Commit purified snapshot inside pure-baseline worktree after sync."
     ),
     prune_dead: bool = typer.Option(
         False, "--prune-dead/--no-prune-dead", help="Prune unreachable private dead functions."
@@ -177,18 +214,33 @@ def strip_cmd(
     detect_stubs: bool = typer.Option(
         True, "--detect-stubs/--no-detect-stubs", help="Detect unimplemented stub/placeholder functions."
     ),
+    fail_on_stubs: bool = typer.Option(
+        False, "--fail-on-stubs", help="Exit 1 if any stub/placeholder implementations are detected."
+    ),
     extra_asset: Optional[list[str]] = typer.Option(
         None, "--extra-asset", help="Additional runtime static asset relative path (repeatable)."
     ),
     json_output: bool = typer.Option(False, "--json", help="Emit JSON output to stdout."),
 ) -> None:
-    """Strip comments, docs, and bundled tests into a pure-code directory and run Hook 1 syntax gate."""
+    """Strip comments, docs, and bundled tests into pure code, manage pure-baseline worktree, and run Hook 1."""
     resolved_root = project_root.resolve(strict=False)
     if not resolved_root.is_dir():
         _emit_error("PROJECT_ROOT_MISSING", f"Project root does not exist: {resolved_root}", json_output=json_output)
         return
 
-    dest_pure = (output_dir or (resolved_root / ".v0x" / "pure")).resolve(strict=False)
+    if detect_only:
+        probe = detect_workspace_entry_state(resolved_root)
+        _emit(probe, json_output=json_output)
+        return
+
+    main_repo_root = resolve_main_repo_root(resolved_root)
+    dest_pure = (output_dir or (main_repo_root / ".v0x" / "pure")).resolve(strict=False)
+    resolved_archive = (
+        archive_tests_dir.resolve(strict=False)
+        if archive_tests_dir is not None and archive_tests_dir.is_absolute()
+        else ((main_repo_root / archive_tests_dir).resolve(strict=False) if archive_tests_dir is not None else None)
+    )
+
     try:
         res = strip_workspace_to_pure(
             resolved_root,
@@ -196,57 +248,77 @@ def strip_cmd(
             extra_static_assets=tuple(extra_asset or ()),
             prune_dead_private=prune_dead,
             detect_stubs=detect_stubs,
-            archive_tests_dir=archive_tests_dir,
+            archive_tests_dir=resolved_archive,
         )
     except StripError as exc:
         _emit_error(exc.code, exc.message, json_output=json_output)
         return
 
-    hook1 = post_strip_syntax_hook(res.pure_dir, res.source_files)
-    if (resolved_root / ".git").exists():
-        v0x_dir = (resolved_root / ".v0x").resolve(strict=False)
+    hook1 = post_strip_syntax_hook(res.pure_dir, res.source_files, allow_empty=allow_empty)
+
+    if (main_repo_root / ".git").exists():
+        v0x_dir = (main_repo_root / ".v0x").resolve(strict=False)
         if dest_pure.is_relative_to(v0x_dir) or (
-            archive_tests_dir is not None and archive_tests_dir.resolve(strict=False).is_relative_to(v0x_dir)
+            resolved_archive is not None and resolved_archive.is_relative_to(v0x_dir)
         ):
             try:
-                ensure_v0x_info_exclude(resolved_root)
+                ensure_v0x_info_exclude(main_repo_root)
             except WorktreeError:
                 pass
 
+    # Persist initial pure file set P_initial when first stripping from the main repository root
+    if hook1.passed and resolved_root == main_repo_root:
+        init_manifest = main_repo_root / ".v0x" / "initial_pure_files.json"
+        if not init_manifest.is_file():
+            init_manifest.parent.mkdir(parents=True, exist_ok=True)
+            initial_files = sorted(
+                set(res.source_files) | set(res.infra_manifest_files) | set(res.static_asset_files)
+            )
+            init_manifest.write_text(
+                json.dumps({"initial_pure_files": initial_files}, indent=2, ensure_ascii=False) + "\n",
+                encoding="utf-8",
+            )
+
     wt_relpath: str | None = None
-    if worktree and hook1.passed:
+    wt_head_sha: str | None = None
+    if (worktree or sync_worktree) and hook1.passed:
         try:
-            ensure_v0x_info_exclude(resolved_root)
-            wt_dir = resolved_root / ".v0x" / "worktrees" / "cli" / "pure-baseline"
-            if not wt_dir.is_dir():
-                base_sha = head_sha(resolved_root)
-                if not base_sha:
-                    _emit_error(
-                        "NO_COMMITS_IN_REPO",
-                        "Cannot create --worktree in a repository with no commits.",
-                        json_output=json_output,
-                    )
-                    return
-                handle = create_worktree(
-                    resolved_root,
-                    "cli",
-                    "pure-baseline",
-                    base_sha,
-                    branch_name=worktree_branch,
+            is_linked_worktree = (resolved_root / ".git").is_file()
+            if sync_worktree and is_linked_worktree:
+                wt_dir = resolved_root
+            else:
+                base_sha = ensure_git_repo_with_head(
+                    main_repo_root,
+                    has_existing_sources=bool(res.source_files),
                 )
-                wt_dir = handle.path
+                wt_dir = main_repo_root / ".v0x" / "worktrees" / "cli" / "pure-baseline"
+                if not wt_dir.is_dir():
+                    handle = create_worktree(
+                        main_repo_root,
+                        "cli",
+                        "pure-baseline",
+                        base_sha,
+                        branch_name=worktree_branch,
+                    )
+                    wt_dir = handle.path
             sync_pure_dir_to_worktree(res.pure_dir, wt_dir)
-            wt_relpath = _display_path(wt_dir, resolved_root)
+            wt_relpath = _display_path(wt_dir, main_repo_root)
+            if commit_message:
+                wt_head_sha = commit_worktree_changes(wt_dir, commit_message)
         except WorktreeError as exc:
             _emit_error(exc.code, exc.message, json_output=json_output)
             return
 
+    stub_gate_failed = bool(fail_on_stubs and res.detected_stubs)
+    overall_ok = hook1.passed and not stub_gate_failed
+
     payload: dict[str, Any] = {
-        "ok": hook1.passed,
-        "pure_dir": _display_path(res.pure_dir, resolved_root),
+        "ok": overall_ok,
+        "pure_dir": _display_path(res.pure_dir, main_repo_root),
         "pure_dir_abs": str(res.pure_dir),
         "worktree_relpath": wt_relpath,
-        "archived_tests_dir": _display_path(archive_tests_dir, resolved_root) if archive_tests_dir else None,
+        "worktree_head_sha": wt_head_sha,
+        "archived_tests_dir": _display_path(resolved_archive, main_repo_root) if resolved_archive else None,
         "source_files_count": len(res.source_files),
         "source_files": res.source_files,
         "infra_manifest_files": res.infra_manifest_files,
@@ -254,13 +326,14 @@ def strip_cmd(
         "dropped_files": res.dropped_files,
         "archived_test_files": res.archived_test_files,
         "detected_stubs": res.detected_stubs,
+        "stub_gate_failed": stub_gate_failed,
         "removed_dead_code": res.removed_dead_code,
         "functional_assets_hash": res.functional_assets_hash,
         "pure_tree_hash": res.pure_tree_hash,
         "hook1": hook1.model_dump(mode="json"),
     }
     _emit(payload, json_output=json_output)
-    if not hook1.passed:
+    if not overall_ok:
         raise typer.Exit(code=1)
 
 
@@ -273,13 +346,22 @@ def strip_cmd(
 def slice_cmd(
     pure_dir: Path = typer.Option(..., "--pure-dir", help="Stripped pure-code directory."),
     project_root: Optional[Path] = typer.Option(
-        None, "--project-root", help="Source Git repository root (required for --since)."
+        None, "--project-root", help="Source Git repository or pure-baseline worktree (required for --since)."
     ),
     modules: Optional[str] = typer.Option(
         None, "--modules", help="Comma-separated POSIX relative module paths to slice."
     ),
     since: Optional[str] = typer.Option(
-        None, "--since", help="Git ref to compute changed modules since (e.g., HEAD~1 or main)."
+        None, "--since", help="Git ref to compute added/modified/deleted modules since (e.g., HEAD~1)."
+    ),
+    changed_only: bool = typer.Option(
+        False, "--changed-only", help="With --since, always force incremental diff slicing even on small repos."
+    ),
+    full_threshold_modules: int = typer.Option(
+        12, "--full-threshold-modules", help="Max modules for automatic small-repo full analysis under --since."
+    ),
+    full_threshold_chars: int = typer.Option(
+        48000, "--full-threshold-chars", help="Max pure chars for automatic small-repo full analysis under --since."
     ),
     all_modules: bool = typer.Option(False, "--all", help="Slice all non-empty modules."),
     with_1hop: bool = typer.Option(
@@ -299,6 +381,7 @@ def slice_cmd(
     ast_idx = index_repository_ast(resolved_pure)
     changed_info: dict[str, Any] | None = None
     target_mods: list[str] | None = None
+    analysis_strategy = "explicit_modules"
 
     if modules:
         target_mods = [m.strip() for m in modules.split(",") if m.strip()]
@@ -309,11 +392,24 @@ def slice_cmd(
         except RuntimeError as exc:
             _emit_error("GIT_DIFF_FAILED", str(exc), json_output=json_output)
             return
-        target_mods = changed_info["changed_modules"]
+        non_empty_mods = [m for m in ast_idx.source_files if m not in ast_idx.empty_package_markers]
+        repo_total_chars = sum(
+            (resolved_pure / m).stat().st_size for m in non_empty_mods if (resolved_pure / m).is_file()
+        )
+        if (
+            not changed_only
+            and len(non_empty_mods) <= full_threshold_modules
+            and repo_total_chars <= full_threshold_chars
+        ):
+            analysis_strategy = "full_small_repo"
+            target_mods = None
+        else:
+            analysis_strategy = "incremental_diff_1hop"
+            target_mods = changed_info["changed_modules"]
     elif all_modules:
+        analysis_strategy = "full_all"
         target_mods = None
     else:
-        # Summary mode: list modules and dependency edges cleanly without dumping full source
         summary_mods = [
             {
                 "file_path": mid,
@@ -342,7 +438,7 @@ def slice_cmd(
         return
 
     bundle = build_module_slice_bundle(resolved_pure, ast_idx, target_modules=target_mods, with_1hop=with_1hop)
-    payload: dict[str, Any] = {"ok": True, **bundle}
+    payload: dict[str, Any] = {"ok": True, "analysis_strategy": analysis_strategy, **bundle}
     if changed_info is not None:
         payload["git_diff_summary"] = changed_info
 
@@ -350,18 +446,20 @@ def slice_cmd(
         out_p = output_file.resolve(strict=False)
         out_p.parent.mkdir(parents=True, exist_ok=True)
         out_p.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-        _emit(
-            {
-                "ok": True,
-                "output_file": str(out_p),
-                "target_modules_count": len(bundle["target_modules"]),
-                "missing_modules": bundle["missing_modules"],
-                "upstream_modules": bundle["upstream_modules"],
-                "downstream_modules": bundle["downstream_modules"],
-                "total_chars": bundle["total_chars"],
-            },
-            json_output=json_output,
-        )
+        summary_out: dict[str, Any] = {
+            "ok": True,
+            "analysis_strategy": analysis_strategy,
+            "output_file": str(out_p),
+            "target_modules_count": len(bundle["target_modules"]),
+            "missing_modules": bundle["missing_modules"],
+            "upstream_modules": bundle["upstream_modules"],
+            "downstream_modules": bundle["downstream_modules"],
+            "total_chars": bundle["total_chars"],
+        }
+        if changed_info is not None:
+            summary_out["deleted_modules"] = changed_info["deleted_modules"]
+            summary_out["changed_modules"] = changed_info["changed_modules"]
+        _emit(summary_out, json_output=json_output)
         return
 
     _emit(payload, json_output=json_output)
@@ -374,9 +472,11 @@ def slice_cmd(
 
 @app.command("sandbox")
 def sandbox_cmd(
-    command: str = typer.Option(..., "--command", help="Verification command (shell=False)."),
+    command: Optional[str] = typer.Option(None, "--command", help="Verification command (shell=False)."),
     project_root: Path = typer.Option(Path("."), "--project-root", help="Target project root directory."),
-    pure_dir: str = typer.Option(".v0x/pure", "--pure-dir", help="Pure-code directory (relative to project-root or absolute)."),
+    pure_dir: str = typer.Option(
+        ".v0x/pure", "--pure-dir", help="Pure-code directory (relative to project-root or absolute)."
+    ),
     profile: str = typer.Option(
         "isolated",
         "--profile",
@@ -390,11 +490,37 @@ def sandbox_cmd(
     ),
     build_command: Optional[str] = typer.Option(None, "--build-command", help="Optional build command (shell=False)."),
     timeout_sec: int = typer.Option(120, "--timeout-sec", help="Timeout in seconds."),
+    strict_tests: bool = typer.Option(
+        False,
+        "--strict-tests",
+        help="Enforce strict anti-fabrication gate (fail on skip/xfail markers, empty output, or no import/call).",
+    ),
+    allow_empty_tests: bool = typer.Option(
+        False, "--allow-empty-tests", help="Bypass zero-tests-executed anti-fabrication failure."
+    ),
+    target_symbol: Optional[list[str]] = typer.Option(
+        None, "--target-symbol", help="Require at least one expected symbol token to be referenced (repeatable)."
+    ),
+    session_id: str = typer.Option("adhoc", "--session-id", help="Sandbox session identifier."),
+    cleanup: bool = typer.Option(False, "--cleanup", help="Remove external OS-temp sandbox directory for --session-id."),
     json_output: bool = typer.Option(False, "--json", help="Emit JSON output to stdout."),
 ) -> None:
-    """Execute a verification command in an external OS-temp sandbox (isolated or live-e2e profile)."""
+    """Execute a verification command in an external OS-temp sandbox with anti-fabrication guards."""
+    if cleanup:
+        cleanup_session_sandbox(project_root, session_id)
+        _emit({"ok": True, "action": "cleanup", "session_id": session_id}, json_output=json_output)
+        return
+
+    if not command:
+        _emit_error("MISSING_COMMAND", "--command is required unless --cleanup is set.", json_output=json_output)
+        return
+
     if profile not in ("isolated", "live-e2e"):
-        _emit_error("INVALID_PROFILE", f"Unsupported profile: {profile!r} (expected isolated|live-e2e)", json_output=json_output)
+        _emit_error(
+            "INVALID_PROFILE",
+            f"Unsupported profile: {profile!r} (expected isolated|live-e2e)",
+            json_output=json_output,
+        )
         return
 
     eph_dict: dict[str, str] | None = None
@@ -429,6 +555,7 @@ def sandbox_cmd(
         rcpt = run_sandbox_command(
             project_root,
             pure_dir,
+            session_id=session_id,
             command=command,
             ephemeral_test_files=eph_dict,
             build_command=build_command,
@@ -440,13 +567,28 @@ def sandbox_cmd(
         _emit_error(exc.code, exc.message, json_output=json_output)
         return
 
-    _emit(rcpt, json_output=json_output)
-    if rcpt.exit_code != 0 or rcpt.timed_out:
+    anti_fab_errors = (
+        []
+        if allow_empty_tests and not strict_tests and not target_symbol
+        else evaluate_receipt_anti_fabrication(
+            rcpt,
+            strict_tests=strict_tests,
+            target_symbols=tuple(target_symbol or ()),
+        )
+    )
+    if allow_empty_tests:
+        anti_fab_errors = [e for e in anti_fab_errors if e != "ZERO_TESTS_EXECUTED_NOT_ALLOWED"]
+
+    out = rcpt.model_dump(mode="json")
+    out["anti_fabrication_passed"] = len(anti_fab_errors) == 0
+    out["anti_fabrication_errors"] = anti_fab_errors
+    _emit(out, json_output=json_output)
+    if rcpt.exit_code != 0 or rcpt.timed_out or anti_fab_errors:
         raise typer.Exit(code=1)
 
 
 # ==========================================
-# 4. v0x prd (schema | validate | diff | mindmap)
+# 4. v0x prd (schema | validate | merge | diff | mindmap)
 # ==========================================
 
 
@@ -503,16 +645,99 @@ def prd_validate_cmd(
     )
 
 
+@prd_app.command("merge")
+def prd_merge_cmd(
+    base_file: Path = typer.Option(..., "--base", help="Base PRDSpec JSON (e.g., prd_vPrev.json or batch 1)."),
+    patch_files: Optional[list[Path]] = typer.Option(
+        None, "--patch", help="Patch PRDSpec JSON file(s) containing updated/added modules (repeatable)."
+    ),
+    slice_file: Optional[Path] = typer.Option(
+        None, "--slice-file", help="Optional `v0x slice --since` JSON bundle to auto-read deleted_modules."
+    ),
+    deleted_modules: Optional[str] = typer.Option(
+        None, "--deleted-modules", help="Optional comma-separated deleted module paths to prune."
+    ),
+    version_tag: str = typer.Option(..., "--version-tag", help="Output PRD version_tag (e.g., v2 or baseline)."),
+    source_mode: Optional[str] = typer.Option(None, "--source-mode", help="Optional override for source_mode."),
+    output: Path = typer.Option(..., "--output", help="Destination merged PRD JSON path."),
+    json_output: bool = typer.Option(False, "--json", help="Emit JSON output to stdout."),
+) -> None:
+    """Deterministically splice incremental module PRD patches and prune deleted modules."""
+    try:
+        base_prd = PRDSpec.model_validate_json(base_file.read_text(encoding="utf-8"))
+        patches = [PRDSpec.model_validate_json(p.read_text(encoding="utf-8")) for p in (patch_files or ())]
+    except Exception as exc:
+        _emit_error("PRD_LOAD_FAILED", str(exc), json_output=json_output)
+        return
+
+    del_set: set[str] = set()
+    if deleted_modules:
+        del_set.update(m.strip() for m in deleted_modules.split(",") if m.strip())
+    if slice_file is not None:
+        if not slice_file.is_file():
+            _emit_error("SLICE_FILE_MISSING", f"Slice file not found: {slice_file}", json_output=json_output)
+            return
+        try:
+            slice_data = json.loads(slice_file.read_text(encoding="utf-8"))
+            gds = slice_data.get("git_diff_summary", {}) if isinstance(slice_data, dict) else {}
+            if isinstance(gds, dict):
+                for dm in gds.get("deleted_modules", []) or []:
+                    if isinstance(dm, str) and dm.strip():
+                        del_set.add(dm.strip())
+        except Exception as exc:
+            _emit_error("INVALID_SLICE_FILE", str(exc), json_output=json_output)
+            return
+
+    try:
+        merged = merge_prd_specs(
+            base_prd,
+            patches,
+            deleted_modules=sorted(del_set),
+            version_tag=version_tag,
+            source_mode=source_mode,
+        )
+    except Exception as exc:
+        _emit_error("PRD_MERGE_FAILED", str(exc), json_output=json_output)
+        return
+
+    out_p = output.resolve(strict=False)
+    out_p.parent.mkdir(parents=True, exist_ok=True)
+    out_p.write_text(merged.model_dump_json(indent=2) + "\n", encoding="utf-8")
+    _emit(
+        {
+            "ok": True,
+            "output": str(out_p),
+            "version_tag": merged.version_tag,
+            "modules_count": len(merged.modules),
+            "deleted_modules": sorted(del_set),
+            "target_languages": merged.target_languages,
+        },
+        json_output=json_output,
+    )
+
+
 @prd_app.command("diff")
 def prd_diff_cmd(
-    v0_file: Path = typer.Option(..., "--v0", help="Locked baseline PRD v0 JSON file."),
+    v0_file: Path = typer.Option(..., "--v0", help="Locked baseline PRD v0 / V0x JSON file."),
     curr_file: Path = typer.Option(..., "--curr", help="Current reverse-engineered PRD vn JSON file."),
     prev_file: Optional[Path] = typer.Option(None, "--prev", help="Previous round PRD v(n-1) JSON file."),
-    pure_dir: Optional[Path] = typer.Option(None, "--pure-dir", help="Optional pure-code dir for structural AST diff."),
+    pure_dir: Optional[Path] = typer.Option(
+        None, "--pure-dir", help="Optional pure-code dir for structural AST diff and stub detection."
+    ),
     freeze_state: Optional[Path] = typer.Option(
         None,
         "--freeze-state",
         help="Optional freeze_state.json from `v0x freeze check-modules` to populate frozen_module_ids in report & HTML.",
+    ),
+    judgments: Optional[Path] = typer.Option(
+        None,
+        "--judgments",
+        help="Optional Agent 4 SemanticJudgmentBatch JSON to reconcile semantically EQUIVALENT free-text fields.",
+    ),
+    judge_slice_out: Optional[Path] = typer.Option(
+        None,
+        "--judge-slice-out",
+        help="Optional path to write compact semantic key-level diff slice for isolated Agent 4 review.",
     ),
     round_num: int = typer.Option(1, "--round", help="Iteration round number."),
     theta: float = typer.Option(DEFAULT_ALIGNMENT_THRESHOLD, "--theta", help="Alignment threshold percent (0-100)."),
@@ -520,7 +745,7 @@ def prd_diff_cmd(
     repo_root: Optional[Path] = typer.Option(None, "--repo-root", help="Optional repo root for privacy-verified HTML write."),
     json_output: bool = typer.Option(False, "--json", help="Emit JSON output to stdout."),
 ) -> None:
-    """Compute deterministic key-level Dual-Diff (curr vs v0, curr vs prev) and alignment score."""
+    """Compute deterministic key-level Dual-Diff (curr vs v0, curr vs prev), stub gate, and alignment score."""
     try:
         v0_prd = PRDSpec.model_validate_json(v0_file.read_text(encoding="utf-8"))
         curr_prd = PRDSpec.model_validate_json(curr_file.read_text(encoding="utf-8"))
@@ -553,6 +778,45 @@ def prd_diff_cmd(
         for sd in struct_diffs:
             if (sd.entity_id, sd.aspect, sd.verdict) not in existing_keys:
                 vertical_diffs.append(sd)
+        detected_stubs = detect_stub_entities(resolved_pure, ast_idx)
+        for idx_s, stub_eid in enumerate(detected_stubs, start=1):
+            vertical_diffs.append(
+                DiffItem(
+                    diff_id=f"stub-{idx_s}",
+                    entity_id=stub_eid,
+                    aspect="semantics",
+                    verdict=SemanticVerdict.CONFLICT,
+                    expected_spec="Concrete functional implementation",
+                    actual_spec="STUB_OR_UNIMPLEMENTED_BODY",
+                    rationale=f"Entity {stub_eid} contains an unimplemented stub/placeholder body.",
+                )
+            )
+
+    if judgments is not None:
+        if not judgments.is_file():
+            _emit_error("JUDGMENTS_FILE_MISSING", f"Judgments file not found: {judgments}", json_output=json_output)
+            return
+        try:
+            batch = SemanticJudgmentBatch.model_validate_json(judgments.read_text(encoding="utf-8"))
+        except Exception as exc:
+            _emit_error("INVALID_JUDGMENTS_FILE", str(exc), json_output=json_output)
+            return
+        vert_field_diffs, v_stats, vertical_diffs, horiz_field_diffs, horizontal_diffs = apply_semantic_judgments(
+            batch,
+            vertical_field_diffs=vert_field_diffs,
+            vertical_stats=v_stats,
+            vertical_diffs=vertical_diffs,
+            horizontal_field_diffs=horiz_field_diffs,
+            horizontal_diffs=horizontal_diffs,
+        )
+
+    judge_slice = build_key_level_diff_slice_for_judge(vert_field_diffs, horiz_field_diffs, v_stats)
+    judge_slice_path: str | None = None
+    if judge_slice_out is not None:
+        js_p = judge_slice_out.resolve(strict=False)
+        js_p.parent.mkdir(parents=True, exist_ok=True)
+        js_p.write_text(json.dumps(judge_slice, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        judge_slice_path = str(js_p)
 
     alignment_score = compute_alignment_score(v0_prd, vertical_diffs, field_stats=v_stats)
     adjacent_steady = (len(horiz_field_diffs) == 0) and (len(horizontal_diffs) == 0)
@@ -621,6 +885,9 @@ def prd_diff_cmd(
             return
 
     out: dict[str, Any] = report.model_dump(mode="json")
+    out["needs_semantic_judge"] = judge_slice["needs_semantic_judge"]
+    if judge_slice_path is not None:
+        out["judge_slice_path"] = judge_slice_path
     if html_path is not None:
         out["html_report_path"] = html_path
     _emit(out, json_output=json_output)
@@ -628,8 +895,14 @@ def prd_diff_cmd(
 
 @prd_app.command("mindmap")
 def prd_mindmap_cmd(
-    v0_file: Path = typer.Option(..., "--v0", help="Locked baseline PRD v0 JSON file."),
+    v0_file: Path = typer.Option(..., "--v0", help="Locked baseline PRD v0 / V0x JSON file."),
     html_out: Path = typer.Option(..., "--html-out", help="Output HTML file path."),
+    vn_file: Optional[Path] = typer.Option(
+        None, "--vn", help="Optional converged PRD vN JSON to display root alignment metadata."
+    ),
+    diff_report: Optional[Path] = typer.Option(
+        None, "--diff-report", help="Optional final DualDiffReport JSON to embed alignment score metadata."
+    ),
     source_dir: Optional[Path] = typer.Option(
         None, "--source-dir", help="Optional source directory for full code-level traceability mindmap."
     ),
@@ -640,9 +913,30 @@ def prd_mindmap_cmd(
     """Render read-only HTML PRD Blueprint (v0-only) or full traceability mindmap (with --source-dir)."""
     try:
         v0_prd = PRDSpec.model_validate_json(v0_file.read_text(encoding="utf-8"))
+        vn_prd = PRDSpec.model_validate_json(vn_file.read_text(encoding="utf-8")) if vn_file else None
     except Exception as exc:
         _emit_error("PRD_LOAD_FAILED", str(exc), json_output=json_output)
         return
+
+    audit_summary: dict[str, Any] = {
+        "anchor_version_tag": v0_prd.version_tag,
+        "modules_count": len(v0_prd.modules),
+    }
+    if vn_prd is not None:
+        audit_summary["converged_version_tag"] = vn_prd.version_tag
+    if diff_report is not None:
+        if not diff_report.is_file():
+            _emit_error("DIFF_REPORT_MISSING", f"Diff report not found: {diff_report}", json_output=json_output)
+            return
+        try:
+            dr = DualDiffReport.model_validate_json(diff_report.read_text(encoding="utf-8"))
+            audit_summary["alignment_score"] = dr.alignment_score
+            audit_summary["is_converged"] = dr.is_converged
+            audit_summary["round_num"] = dr.round_num
+            audit_summary.setdefault("converged_version_tag", dr.current_version_tag)
+        except Exception as exc:
+            _emit_error("INVALID_DIFF_REPORT", str(exc), json_output=json_output)
+            return
 
     try:
         if source_dir is None:
@@ -711,6 +1005,11 @@ def prd_mindmap_cmd(
                                 downstream_entity_ids=m.calls,
                             )
                         )
+            default_lbl = (
+                f"PRD {v0_prd.version_tag} <-> {audit_summary['converged_version_tag']} Traceability Map"
+                if "converged_version_tag" in audit_summary
+                else "Final vn Traceability Map"
+            )
             rendered = render_interactive_mindmap_html(
                 v0_prd.project_name,
                 v0_prd,
@@ -719,13 +1018,14 @@ def prd_mindmap_cmd(
                 resolved_src,
                 html_out,
                 repo_root=repo_root,
-                version_label=label or "Final vn Traceability Map",
+                audit_summary=audit_summary,
+                version_label=label or default_lbl,
             )
     except VisualizerError as exc:
         _emit_error(exc.code, exc.message, json_output=json_output)
         return
 
-    _emit({"ok": True, "html_out": str(rendered)}, json_output=json_output)
+    _emit({"ok": True, "html_out": str(rendered), "audit_summary": audit_summary}, json_output=json_output)
 
 
 # ==========================================
@@ -740,13 +1040,22 @@ def freeze_check_modules_cmd(
     passed_modules: Optional[str] = typer.Option(
         None, "--passed-modules", help="Optional comma-separated list of modules that passed tests this round (defaults to all)."
     ),
+    failed_modules: Optional[str] = typer.Option(
+        None, "--failed-modules", help="Optional comma-separated list of modules that failed tests this round."
+    ),
+    force_unfreeze: Optional[str] = typer.Option(
+        None, "--force-unfreeze", help="Explicitly allow modifying/unfreezing specific previously frozen module(s)."
+    ),
+    verify_only: bool = typer.Option(
+        False, "--verify-only", help="Hook 3 pre-test guard: verify frozen modules unchanged without advancing round streaks."
+    ),
     round_num: int = typer.Option(1, "--round", help="Current round number."),
     freeze_rounds: int = typer.Option(
         DEFAULT_FREEZE_CONSECUTIVE_ROUNDS, "--freeze-rounds", help="Consecutive unchanged passing rounds required to freeze."
     ),
     json_output: bool = typer.Option(False, "--json", help="Emit JSON output to stdout."),
 ) -> None:
-    """Update module AST stability counters and report frozen modules."""
+    """Enforce Hook 3 frozen-module immutability and update module AST stability counters."""
     resolved_pure = pure_dir.resolve(strict=False)
     if not resolved_pure.is_dir():
         _emit_error("PURE_DIR_MISSING", f"Pure directory not found: {resolved_pure}", json_output=json_output)
@@ -754,11 +1063,6 @@ def freeze_check_modules_cmd(
 
     ast_idx = index_repository_ast(resolved_pure)
     all_mods = sorted(m for m in ast_idx.module_ast_hashes if m not in ast_idx.empty_package_markers)
-    passed_set = (
-        {m.strip() for m in passed_modules.split(",") if m.strip()}
-        if passed_modules is not None
-        else set(all_mods)
-    )
 
     prev_records: dict[str, ModuleFreezeRecord] = {}
     if state_file.is_file():
@@ -770,6 +1074,41 @@ def freeze_check_modules_cmd(
         except Exception as exc:
             _emit_error("INVALID_STATE_FILE", str(exc), json_output=json_output)
             return
+
+    unfreeze_list = [m.strip() for m in (force_unfreeze or "").split(",") if m.strip()]
+    hook3 = verify_frozen_modules_hook(ast_idx, prev_records, force_unfreeze=unfreeze_list)
+    if not hook3.passed:
+        _emit(
+            {
+                "ok": False,
+                "hook": hook3.hook_name,
+                "message": hook3.message,
+                "violations": hook3.blocked_items,
+                "frozen_module_ids": sorted(k for k, v in prev_records.items() if v.is_frozen),
+            },
+            json_output=json_output,
+        )
+        raise typer.Exit(code=1)
+
+    if verify_only:
+        verified_frozen = sorted(k for k, v in prev_records.items() if v.is_frozen and k not in set(unfreeze_list))
+        _emit(
+            {
+                "ok": True,
+                "hook": hook3.hook_name,
+                "verified_frozen_modules": verified_frozen,
+            },
+            json_output=json_output,
+        )
+        return
+
+    passed_set = (
+        {m.strip() for m in passed_modules.split(",") if m.strip()}
+        if passed_modules is not None
+        else set(all_mods)
+    )
+    if failed_modules:
+        passed_set -= {m.strip() for m in failed_modules.split(",") if m.strip()}
 
     new_records: dict[str, ModuleFreezeRecord] = {}
     frozen_ids: list[str] = []
@@ -830,12 +1169,17 @@ def freeze_check_modules_cmd(
 def freeze_lock_cmd(
     pure_dir: Path = typer.Option(..., "--pure-dir", help="Final pure-code directory to lock."),
     lock_file: Path = typer.Option(..., "--lock-file", help="Output path for FreezeLockRecord JSON."),
+    sync_to: Optional[Path] = typer.Option(
+        None,
+        "--sync-to",
+        help="Optional target repo root to sync converged pure code (and delete obsolete pruned files) before doc hydration.",
+    ),
     extra_asset: Optional[list[str]] = typer.Option(
         None, "--extra-asset", help="Additional runtime static asset relative path (repeatable)."
     ),
     json_output: bool = typer.Option(False, "--json", help="Emit JSON output to stdout."),
 ) -> None:
-    """Snapshot canonical AST and static-asset hashes for Stage-3 zero-drift verification."""
+    """Snapshot canonical AST/static-asset hashes and optionally sync converged pure code to target workspace."""
     resolved_pure = pure_dir.resolve(strict=False)
     if not resolved_pure.is_dir():
         _emit_error("PURE_DIR_MISSING", f"Pure directory not found: {resolved_pure}", json_output=json_output)
@@ -860,19 +1204,42 @@ def freeze_lock_cmd(
             },
         )
 
+    sync_info: dict[str, list[str]] | None = None
+    if sync_to is not None:
+        resolved_sync = sync_to.resolve(strict=False)
+        initial_files: list[str] = []
+        init_manifest = resolved_sync / ".v0x" / "initial_pure_files.json"
+        if init_manifest.is_file():
+            try:
+                raw_init = json.loads(init_manifest.read_text(encoding="utf-8"))
+                if isinstance(raw_init, dict) and isinstance(raw_init.get("initial_pure_files"), list):
+                    initial_files = [str(p) for p in raw_init["initial_pure_files"]]
+            except Exception:
+                initial_files = []
+        try:
+            sync_info = sync_pure_baseline_to_target(
+                resolved_pure,
+                resolved_sync,
+                initial_pure_files=initial_files,
+            )
+        except WorktreeError as exc:
+            _emit_error(exc.code, exc.message, json_output=json_output)
+            return
+
     lock_file.parent.mkdir(parents=True, exist_ok=True)
     lock_file.write_text(lock.model_dump_json(indent=2) + "\n", encoding="utf-8")
-    _emit(
-        {
-            "ok": True,
-            "lock_file": str(lock_file.resolve(strict=False)),
-            "pure_tree_hash": lock.pure_tree_hash,
-            "functional_assets_hash": lock.functional_assets_hash,
-            "source_files_count": len(lock.source_files),
-            "entities_count": len(lock.entity_self_hashes),
-        },
-        json_output=json_output,
-    )
+    payload: dict[str, Any] = {
+        "ok": True,
+        "lock_file": str(lock_file.resolve(strict=False)),
+        "pure_tree_hash": lock.pure_tree_hash,
+        "functional_assets_hash": lock.functional_assets_hash,
+        "source_files_count": len(lock.source_files),
+        "entities_count": len(lock.entity_self_hashes),
+    }
+    if sync_info is not None:
+        payload["synced_files_count"] = len(sync_info["synced_files"])
+        payload["deleted_obsolete_files"] = sync_info["deleted_obsolete_files"]
+    _emit(payload, json_output=json_output)
 
 
 @freeze_app.command("verify")
@@ -896,48 +1263,17 @@ def freeze_verify_cmd(
         _emit_error("INVALID_LOCK_FILE", str(exc), json_output=json_output)
         return
 
-    drift_items: list[str] = []
-    with tempfile.TemporaryDirectory(prefix="v0x-freeze-verify-") as tmp_str:
-        restrip_dir = Path(tmp_str) / "pure"
-        re_strip = strip_workspace_to_pure(
-            resolved_target,
-            restrip_dir,
-            extra_static_assets=tuple(lock.required_static_assets),
-        )
-        if re_strip.functional_assets_hash != lock.functional_assets_hash:
-            drift_items.append(
-                f"FUNCTIONAL_ASSETS_HASH_DRIFTED: expected {lock.functional_assets_hash}, got {re_strip.functional_assets_hash}"
-            )
-        if set(re_strip.source_files) != set(lock.source_files):
-            added = sorted(set(re_strip.source_files) - set(lock.source_files))
-            removed = sorted(set(lock.source_files) - set(re_strip.source_files))
-            drift_items.append(f"SOURCE_SET_DRIFTED: added={added}, removed={removed}")
-        else:
-            re_ast = index_repository_ast(restrip_dir, explicit_files=re_strip.source_files)
-            for mod, expected_hash in sorted(lock.module_ast_hashes.items()):
-                actual_hash = re_ast.module_ast_hashes.get(mod)
-                if actual_hash != expected_hash:
-                    drift_items.append(f"MODULE_AST_DRIFTED: {mod}")
-            cur_entities = {eid: ent.self_hash for eid, ent in re_ast.entities.items()}
-            for eid in sorted(set(lock.entity_self_hashes) - set(cur_entities)):
-                drift_items.append(f"ENTITY_REMOVED: {eid}")
-            for eid in sorted(set(cur_entities) - set(lock.entity_self_hashes)):
-                drift_items.append(f"ENTITY_ADDED: {eid}")
-            for eid, expected_sh in sorted(lock.entity_self_hashes.items()):
-                if eid in cur_entities and cur_entities[eid] != expected_sh:
-                    drift_items.append(f"ENTITY_LOGIC_DRIFTED: {eid}")
-
-    passed = len(drift_items) == 0
+    hook4 = verify_freeze_lock_hook(resolved_target, lock)
     _emit(
         {
-            "ok": passed,
-            "hook": "Hook4:freeze_verify",
-            "drift_count": len(drift_items),
-            "drift_items": drift_items,
+            "ok": hook4.passed,
+            "hook": hook4.hook_name,
+            "drift_count": len(hook4.blocked_items),
+            "drift_items": hook4.blocked_items,
         },
         json_output=json_output,
     )
-    if not passed:
+    if not hook4.passed:
         raise typer.Exit(code=1)
 
 
@@ -956,7 +1292,7 @@ def privacy_cmd(
     ),
     json_output: bool = typer.Option(False, "--json", help="Emit JSON output to stdout."),
 ) -> None:
-    """Hook 3/5 privacy, credential, and absolute-path scanner (exits 1 on any error)."""
+    """Hook 5 privacy, credential, and absolute-path scanner (exits 1 on any error)."""
     resolved_root = project_root.resolve(strict=False)
     if not resolved_root.is_dir():
         _emit_error("PROJECT_ROOT_MISSING", f"Project root not found: {resolved_root}", json_output=json_output)
@@ -987,26 +1323,45 @@ def setup_cmd(
     ),
     target: str = typer.Option("all", "--target", help="Target host: antigravity|claude|cursor|codex|all."),
     uninstall: bool = typer.Option(False, "--uninstall", help="Remove V0x skill/rule registration cleanly."),
+    install_cli: bool = typer.Option(
+        False,
+        "--install-cli",
+        help="Also install the persistent `v0x` CLI binary via `uv tool install` (or `pipx`), enabling 1-command `uvx` bootstrap.",
+    ),
+    cli_source: str = typer.Option(
+        DEFAULT_CLI_SOURCE,
+        "--cli-source",
+        help="Package source passed to `uv tool install` / `pipx` when --install-cli is set.",
+    ),
     project_root: Path = typer.Option(Path("."), "--project-root", help="Project root (used with --project)."),
     home_dir: Optional[Path] = typer.Option(None, "--home-dir", hidden=True, help="Override home directory."),
     json_output: bool = typer.Option(False, "--json", help="Emit JSON output to stdout."),
 ) -> None:
-    """Install or uninstall the V0x Skill pack for Antigravity, Claude Code, Cursor, and Codex."""
+    """Install or uninstall the V0x Skill pack (/v0x & $v0x) for Antigravity, Claude Code, Cursor, and Codex."""
     try:
+        cli_info: dict[str, object] | None = None
+        if install_cli and not uninstall:
+            cli_info = install_cli_binary(source=cli_source)
         if global_install:
             if uninstall:
                 items = teardown_global(target=target, home_dir=home_dir)  # type: ignore[arg-type]
                 _emit({"ok": True, "scope": "global", "action": "uninstall", "removed": items}, json_output=json_output)
             else:
                 items = setup_global(target=target, home_dir=home_dir)  # type: ignore[arg-type]
-                _emit({"ok": True, "scope": "global", "action": "install", "installed": items}, json_output=json_output)
+                payload: dict[str, object] = {"ok": True, "scope": "global", "action": "install", "installed": items}
+                if cli_info is not None:
+                    payload["cli_install"] = cli_info
+                _emit(payload, json_output=json_output)
         else:
             if uninstall:
                 items = uninstall_skill(project_root, target=target)  # type: ignore[arg-type]
                 _emit({"ok": True, "scope": "project", "action": "uninstall", "removed": items}, json_output=json_output)
             else:
                 items = install_skill(project_root, target=target)  # type: ignore[arg-type]
-                _emit({"ok": True, "scope": "project", "action": "install", "installed": items}, json_output=json_output)
+                payload = {"ok": True, "scope": "project", "action": "install", "installed": items}
+                if cli_info is not None:
+                    payload["cli_install"] = cli_info
+                _emit(payload, json_output=json_output)
     except SkillInstallError as exc:
         _emit_error(exc.code, exc.message, json_output=json_output)
 

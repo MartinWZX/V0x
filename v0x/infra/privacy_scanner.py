@@ -9,7 +9,6 @@ from pathlib import Path
 import re
 import socket
 import subprocess
-from urllib.parse import urlsplit
 
 from v0x.core.schemas import PrivacyScanReport, PrivacyViolation, _is_windows_drive_path
 
@@ -871,61 +870,3 @@ def scan_repository_privacy(
             violations.extend(_scan_lines(text, safe_label, is_lockfile=False, hostname_re=hostname_re, strict_all=True))
 
     return _build_privacy_report(len(scanned_files), violations)
-
-
-def sanitize_remote_url(raw_url: str) -> str:
-    """Strip credentials, query, fragment, and redact local filesystem paths."""
-    url = raw_url.strip()
-    if not url:
-        raise ValueError("Remote URL must not be blank")
-
-    if "://" in url:
-        parsed = urlsplit(url)
-        scheme = parsed.scheme.lower()
-        if scheme in ("file", "local"):
-            return "local://redacted-bare-repo"
-        if scheme not in ("http", "https", "ssh", "git"):
-            raise ValueError(f"Unsupported remote URL scheme: {parsed.scheme!r}")
-        netloc = parsed.netloc
-        if not netloc:
-            raise ValueError(f"Remote URL missing host: {raw_url!r}")
-        if scheme in ("http", "https", "git"):
-            host_port = netloc.rsplit("@", 1)[-1]
-            if not host_port:
-                raise ValueError(f"Remote URL missing host after credentials: {raw_url!r}")
-            clean_netloc = host_port
-        else:  # ssh
-            if "@" in netloc:
-                userinfo, host_port = netloc.rsplit("@", 1)
-                if not host_port:
-                    raise ValueError(f"SSH remote URL missing host: {raw_url!r}")
-                user_only = userinfo.split(":", 1)[0]
-                clean_netloc = f"{user_only}@{host_port}" if user_only else host_port
-            else:
-                clean_netloc = netloc
-        return f"{scheme}://{clean_netloc}{parsed.path}"
-
-    # Non-scheme URLs: distinguish local filesystem paths (including exact Windows drives) vs SCP-style remotes
-    if (
-        url.startswith(("/", "~", "./", "../", "."))
-        or _is_windows_drive_path(url)
-        or "\\" in url
-        or ":" not in url
-    ):
-        return "local://redacted-bare-repo"
-
-    # SCP-style: [user[:pass]@]host:repo_path
-    if "@" in url:
-        userinfo, rest = url.split("@", 1)
-        if ":" not in rest:
-            raise ValueError(f"Invalid SCP remote URL (missing repo path): {raw_url!r}")
-        host, repo_path = rest.split(":", 1)
-        user_only = userinfo.split(":", 1)[0]
-        if not host.strip() or not repo_path.strip():
-            raise ValueError(f"Invalid SCP remote URL (empty host or path): {raw_url!r}")
-        return f"{user_only}@{host}:{repo_path}" if user_only else f"{host}:{repo_path}"
-
-    host, repo_path = url.split(":", 1)
-    if not host.strip() or not repo_path.strip():
-        raise ValueError(f"Invalid SCP remote URL (empty host or path): {raw_url!r}")
-    return f"{host}:{repo_path}"
