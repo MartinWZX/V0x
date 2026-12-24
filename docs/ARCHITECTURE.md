@@ -2,6 +2,8 @@
 
 This document summarizes the verified architecture of **V0x** derived from the frozen pure code (`pure/round-final`, SHA-256 `285b73995005561625146f7aa0f5f3f21ff8c51257d803efe79a4012058e1fa6`) and converged specification (`prd_vn.json`).
 
+![V0x Three-Stage Pure-Code Reverse Auditing & Requirement Convergence Architecture](assets/V0x-Arch-En.jpeg)
+
 ---
 
 ## 1. Deterministic Orchestrator vs. Ephemeral Subagents

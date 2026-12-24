@@ -13,6 +13,10 @@ V0x is a universal, language-agnostic, zero-LLM-SDK deterministic AI engineering
 
 ---
 
+## Architecture Overview
+
+![V0x Three-Stage Pure-Code Reverse Auditing & Requirement Convergence Architecture](docs/assets/V0x-Arch-En.jpeg)
+
 ## Background & Core Capabilities
 
 AI coding workflows frequently suffer from ambiguous specs, stale comments/docs, unverified or stubbed implementations, and regression drift across rounds. V0x wraps software engineering in a **three-phase deterministic closed loop** separating a **deterministic orchestrator** (`V0xStateMachine`, Tree-sitter AST, Git worktrees, SQLite WAL ledger, unified PRD Schema validator, and 5 physical guard hooks) from **stateless cold-start subagents**:

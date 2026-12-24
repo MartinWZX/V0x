@@ -9,7 +9,8 @@ When the user asks to build a project from scratch or optimize/refactor an exist
 
 ## 1. Session Kickoff (Two-Mode Routing)
 
-1. Call `v0x_init_session` with `mode="auto"` and optionally pass user-selected hyperparameters (`alignment_threshold` recommended `95-98` or `100`, `max_rounds`, `stagnation_limit`, `freeze_consecutive_rounds`). Auto-initializes Git cleanly for non-Git directories without touching dirty existing Git repos:
+1. **Interactive Hyperparameter Prompt**: Before calling `v0x_init_session`, unless the user already specified them or explicitly asked to use defaults hands-off, ask the user for convergence hyperparameters (`alignment_threshold` recommended `95-98%` or `100%` strict, `max_rounds` default `6`, `stagnation_limit` default `2`, `freeze_consecutive_rounds` default `2`).
+2. Call `v0x_init_session` with `mode="auto"` and the chosen hyperparameters. Auto-initializes Git cleanly for non-Git directories without touching dirty existing Git repos:
    - **Mode 1 (Prompt provided -> Greenfield 0-to-1)**: pass `raw_goal_or_change_request` set to the user's requirement prompt.
    - **Mode 2 (No prompt -> Brownfield reverse-engineer to `v0`)**: omit `raw_goal_or_change_request` (or pass `null`) so V0x strips the existing repository to pure code, reverse-engineers `baseline` via Agent 1C, and refines the first `v0` baseline via Agent 1A.
 2. If resuming an existing session, inspect state via `v0x_session_status` first and fetch pending work via `v0x_next_dispatches`.
@@ -22,7 +23,7 @@ When the user asks to build a project from scratch or optimize/refactor an exist
 2. When the state reaches `AWAITING_HUMAN_REFINEMENT`:
    - Inspect `readiness_score` and `blind_spots` reported in `human_decision_prompt`.
    - **Strict 100% V0 Alignment Gate** (enforced physically by the state machine):
-     - If `readiness_score < 100` OR `blind_spots` is non-empty: **NEVER skip or auto-answer on the user's behalf**. Present the structured multiple-choice `blind_spots` questions (with each `recommended_option` highlighted) clearly to the user, wait for their choices, then call `v0x_submit_human_decision` with `action="continue_refining"` and `question_answers` (Agent 1B distills and loops back to Agent 1A for re-scoring). Repeat until `readiness_score == 100` and `blind_spots` is empty.
+     - If `readiness_score < 100` OR `blind_spots` is non-empty: **NEVER skip or auto-answer on the user's behalf** (even during `brownfield` or `self_bootstrap` runs, unless the user explicitly requested autonomous answers in advance). Pause the workflow, present every `ClarifyingQuestion` in `blind_spots` with its structured options and `recommended_option` highlighted, wait for the user's reply, then call `v0x_submit_human_decision` with `action="continue_refining"` and `question_answers` (Agent 1B distills and loops back to Agent 1A for re-scoring). Repeat until `readiness_score == 100` and `blind_spots` is empty.
      - ONLY when `readiness_score == 100` AND `blind_spots` is empty: present the rendered `v0_prd_mindmap.html` preview path for user confirmation, then call `v0x_submit_human_decision` with `action="lock_v0"` to lock the golden `v0` baseline.
 
 ## 3. Lower Half — 100% Code Baseline Autonomous Convergence (`V0 -> V1 -> V2 -> ... -> Vn -> COMPLETED`)

@@ -212,15 +212,24 @@ def _find_live_private_entities(prd_ids: set[str], ast_idx: ASTIndex) -> set[str
     """
     live: set[str] = set(prd_ids) | find_reachable_private_helpers(prd_ids, ast_idx)
 
-    # Cache raw bytes & decoded text of source files on disk once
+    # Cache stripped bytes & decoded text matching ast_idx.stripped_byte_spans offsets
     raw_bytes_cache: dict[str, bytes] = {}
     text_cache: dict[str, str] = {}
     root = ast_idx.root_dir
     if root is not None:
+        from v0x.adapters.registry import AdapterRegistry
+
+        reg = AdapterRegistry(root)
         for srel in ast_idx.source_files:
             sfp = root / srel
             if sfp.is_file():
                 rb = sfp.read_bytes()
+                adp = reg.resolve_for_file(srel, rb)
+                if adp is not None:
+                    try:
+                        rb = adp.strip_comments_and_docs(rb, srel)
+                    except Exception:
+                        pass
                 raw_bytes_cache[srel] = rb
                 text_cache[srel] = rb.decode("utf-8", errors="replace")
 
