@@ -230,3 +230,111 @@ def test_slice_sandbox_prd_freeze_privacy_setup_roundtrip(tmp_path: Path) -> Non
     st_res = runner.invoke(app, ["setup", "--project", "--target", "antigravity", "--project-root", str(repo), "--json"])
     assert st_res.exit_code == 0
     assert (repo / ".agents" / "skills" / "v0x" / "SKILL.md").is_file()
+
+
+def test_cli_regression_worktree_missing_dirs_and_bad_command(tmp_path: Path) -> None:
+    repo = tmp_path / "wt_app"
+    repo.mkdir()
+    _init_git_repo(repo)
+    (repo / "mod.py").write_text("def val() -> int:\n    return 7\n", encoding="utf-8")
+    (repo / "old.py").write_text("def gone() -> int:\n    return 0\n", encoding="utf-8")
+    subprocess.run(["git", "add", "-A"], cwd=str(repo), check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=str(repo), check=True, capture_output=True)
+
+    pure_dir = repo / ".v0x" / "pure"
+    # 1. strip --worktree creates and syncs the isolated worktree without TypeError
+    s1 = runner.invoke(
+        app,
+        [
+            "strip",
+            "--project-root",
+            str(repo),
+            "--output-dir",
+            str(pure_dir),
+            "--worktree",
+            "--worktree-branch",
+            "v0x/test-pure",
+            "--json",
+        ],
+    )
+    assert s1.exit_code == 0, s1.output
+    s1_data = json.loads(s1.stdout)
+    assert s1_data["ok"] is True
+    assert s1_data["worktree_relpath"] == ".v0x/worktrees/cli/pure-baseline"
+    wt_dir = repo / ".v0x" / "worktrees" / "cli" / "pure-baseline"
+    assert (wt_dir / "mod.py").is_file()
+    assert (wt_dir / "old.py").is_file()
+
+    # Re-running strip --worktree after deleting old.py prunes stale files in pure_dir and worktree
+    (repo / "old.py").unlink()
+    s2 = runner.invoke(
+        app,
+        [
+            "strip",
+            "--project-root",
+            str(repo),
+            "--output-dir",
+            str(pure_dir),
+            "--worktree",
+            "--json",
+        ],
+    )
+    assert s2.exit_code == 0, s2.output
+    assert not (pure_dir / "old.py").exists()
+    assert not (wt_dir / "old.py").exists()
+
+    # 2. sandbox returns structured SandboxError on missing executable
+    bad_cmd = runner.invoke(
+        app,
+        [
+            "sandbox",
+            "--project-root",
+            str(repo),
+            "--pure-dir",
+            ".v0x/pure",
+            "--command",
+            "nonexistent_v0x_probe_cmd_xyz --version",
+            "--json",
+        ],
+    )
+    assert bad_cmd.exit_code == 1
+    assert json.loads(bad_cmd.stdout)["code"] == "COMMAND_EXEC_FAILED"
+
+    # 3. sandbox fails cleanly on missing --overlay-dir
+    bad_ov = runner.invoke(
+        app,
+        [
+            "sandbox",
+            "--project-root",
+            str(repo),
+            "--pure-dir",
+            ".v0x/pure",
+            "--overlay-dir",
+            ".v0x/does-not-exist",
+            "--command",
+            f"{sys.executable} -c \"import mod; print(mod.val())\"",
+            "--json",
+        ],
+    )
+    assert bad_ov.exit_code == 1
+    assert json.loads(bad_ov.stdout)["code"] == "OVERLAY_DIR_MISSING"
+
+    # 4. prd diff fails cleanly on missing --pure-dir
+    v0_path = tmp_path / "v0.json"
+    v0_path.write_text(_sample_prd("v0").model_dump_json(indent=2), encoding="utf-8")
+    bad_pd = runner.invoke(
+        app,
+        [
+            "prd",
+            "diff",
+            "--v0",
+            str(v0_path),
+            "--curr",
+            str(v0_path),
+            "--pure-dir",
+            str(tmp_path / "no_such_pure"),
+            "--json",
+        ],
+    )
+    assert bad_pd.exit_code == 1
+    assert json.loads(bad_pd.stdout)["code"] == "PURE_DIR_MISSING"

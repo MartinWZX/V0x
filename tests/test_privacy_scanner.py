@@ -296,3 +296,13 @@ def test_fixture_warning_grading_vs_strict_all(tmp_path: Path) -> None:
     rep_abs = scan_repository_privacy(repo)
     assert rep_abs.passed is False
     assert any(v.category == "local_abs_path" and v.severity == "error" for v in rep_abs.violations)
+
+
+def test_nested_forbidden_local_state_reports_matched_segment(tmp_path: Path) -> None:
+    repo = tmp_path / "nested_repo"
+    repo.mkdir()
+    rep = scan_paths(repo, ["packages/sub/.v0x/state.json"])
+    assert rep.passed is False
+    assert len(rep.violations) == 1
+    assert ".v0x" in rep.violations[0].redacted_snippet
+    assert "packages" not in rep.violations[0].redacted_snippet

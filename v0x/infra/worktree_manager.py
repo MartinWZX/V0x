@@ -261,6 +261,8 @@ def create_worktree(
     session_id: str,
     label: str,
     base_ref: str,
+    *,
+    branch_name: str | None = None,
 ) -> WorktreeHandle:
     """Create a session-isolated linked worktree under `.v0x/worktrees/<sid>/<label>`."""
     resolved = Path(repo_root).resolve(strict=False)
@@ -268,7 +270,7 @@ def create_worktree(
 
     wt_rel = f".v0x/worktrees/{session_id}/{label}"
     wt_path = resolved / wt_rel
-    branch = f"v0x/{session_id}/{label}"
+    branch = branch_name.strip() if (branch_name and branch_name.strip()) else f"v0x/{session_id}/{label}"
 
     if wt_path.exists():
         remove_worktree(resolved, wt_path, branch_name=branch)

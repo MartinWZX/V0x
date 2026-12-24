@@ -363,12 +363,13 @@ def _check_forbidden_relpath(relpath: str) -> PrivacyViolation | None:
     base = parts[-1] if parts else norm
     lower_base = base.lower()
 
-    if any(seg in (".v0x", ".venv", "dist") for seg in parts):
+    matched_local = next((seg for seg in parts if seg in (".v0x", ".venv", "dist")), None)
+    if matched_local is not None:
         return PrivacyViolation(
             category="untracked_local_state",
             file_relpath=norm,
             line_number=None,
-            redacted_snippet=f"forbidden local state path: {parts[0]}",
+            redacted_snippet=f"forbidden local state path: {matched_local}",
         )
     if base == ".mcp.local.json":
         return PrivacyViolation(

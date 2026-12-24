@@ -63,3 +63,19 @@ def test_global_setup_and_teardown_antigravity_and_others(tmp_path: Path) -> Non
 
     with pytest.raises(SkillInstallError):
         install_skill(tmp_path, target="unknown")  # type: ignore[arg-type]
+
+
+def test_reversed_markers_in_agents_md_do_not_crash(tmp_path: Path) -> None:
+    proj = tmp_path / "proj_rev"
+    proj.mkdir()
+    agents = proj / "AGENTS.md"
+    agents.write_text("<!-- V0X:END -->\nCustom notes\n<!-- V0X:BEGIN -->\n", encoding="utf-8")
+
+    # uninstall_skill must return cleanly without ValueError
+    removed = uninstall_skill(proj, target="codex")
+    assert removed == []
+
+    # install_skill must also succeed without crashing
+    touched = install_skill(proj, target="codex")
+    assert "AGENTS.md" in touched
+    assert "Custom notes" in agents.read_text(encoding="utf-8")

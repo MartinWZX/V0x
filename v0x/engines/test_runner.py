@@ -462,7 +462,10 @@ def _run_subprocess_tree_isolated(
         else:
             popen_kwargs["start_new_session"] = True
 
-        proc = subprocess.Popen(argv, **popen_kwargs)  # type: ignore[arg-type]
+        try:
+            proc = subprocess.Popen(argv, **popen_kwargs)  # type: ignore[arg-type]
+        except OSError as exc:
+            raise SandboxError("COMMAND_EXEC_FAILED", f"Failed to execute {argv[0]!r}: {exc}") from exc
         try:
             rc = proc.wait(timeout=timeout_sec)
             return rc, False

@@ -79,9 +79,11 @@ def _upsert_marked_block(md_path: Path, body: str) -> Path:
     wrapped = f"{_V0X_BEGIN}\n{body.strip()}\n{_V0X_END}\n"
     if md_path.is_file():
         existing = md_path.read_text(encoding="utf-8")
-        if _V0X_BEGIN in existing and _V0X_END in existing:
-            before, rest = existing.split(_V0X_BEGIN, 1)
-            _, after = rest.split(_V0X_END, 1)
+        begin_idx = existing.find(_V0X_BEGIN)
+        end_idx = existing.find(_V0X_END)
+        if begin_idx != -1 and end_idx != -1 and begin_idx < end_idx:
+            before = existing[:begin_idx]
+            after = existing[end_idx + len(_V0X_END) :]
             after_clean = after.lstrip("\n")
             new_content = before.rstrip("\n")
             if new_content:
@@ -102,10 +104,12 @@ def _remove_marked_block(md_path: Path) -> bool:
     if not md_path.is_file():
         return False
     existing = md_path.read_text(encoding="utf-8")
-    if _V0X_BEGIN not in existing or _V0X_END not in existing:
+    begin_idx = existing.find(_V0X_BEGIN)
+    end_idx = existing.find(_V0X_END)
+    if begin_idx == -1 or end_idx == -1 or begin_idx > end_idx:
         return False
-    before, rest = existing.split(_V0X_BEGIN, 1)
-    _, after = rest.split(_V0X_END, 1)
+    before = existing[:begin_idx]
+    after = existing[end_idx + len(_V0X_END) :]
     remaining = (before.rstrip("\n") + "\n\n" + after.lstrip("\n")).strip()
     if not remaining:
         md_path.unlink()

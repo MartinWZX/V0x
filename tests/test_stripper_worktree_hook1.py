@@ -236,3 +236,22 @@ def test_non_git_brownfield_bootstrap_and_unborn_errors(tmp_path: Path) -> None:
     # Unborn greenfield repo auto-creates empty root commit
     gb, gsha = ensure_repo_ready_for_session(unborn, "greenfield")
     assert gb == "main" and gsha is not None
+
+
+def test_strip_workspace_to_pure_prunes_stale_deleted_files(tmp_path: Path) -> None:
+    src = tmp_path / "src"
+    pure = tmp_path / "pure"
+    (src / "sub").mkdir(parents=True)
+    (src / "keep.py").write_text("def k() -> int:\n    return 1\n", encoding="utf-8")
+    (src / "sub" / "obsolete.py").write_text("def o() -> int:\n    return 2\n", encoding="utf-8")
+
+    res1 = strip_workspace_to_pure(src, pure)
+    assert "sub/obsolete.py" in res1.source_files
+    assert (pure / "sub" / "obsolete.py").is_file()
+
+    (src / "sub" / "obsolete.py").unlink()
+    res2 = strip_workspace_to_pure(src, pure)
+    assert "sub/obsolete.py" not in res2.source_files
+    assert not (pure / "sub" / "obsolete.py").exists()
+    assert not (pure / "sub").exists()
+    assert (pure / "keep.py").is_file()

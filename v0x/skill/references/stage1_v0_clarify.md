@@ -12,7 +12,7 @@ v0x prd schema --output .v0x/prd_schema.json --json
    - Identify ambiguous boundaries, error/retry semantics, concurrency invariants, and explicit **negative boundaries** (what must NOT be built).
    - Ask concise structured questions with explicit options and **one recommended option** per question.
    - Repeat until no critical blind spots remain.
-3. Produce `.v0x/prd_v0.json` matching the unified schema (`version_tag: "v0"`, `source_mode: "greenfield"`, non-empty `negative_boundaries`).
+3. Produce `.v0x/prd_v0.json` matching the unified schema (`version_tag: "v0"`, `source_mode: "greenfield"`, non-empty `boundaries.negative_boundaries`).
 
 ## Entry B: Brownfield (Existing Repository Takeover)
 

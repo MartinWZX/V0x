@@ -24,7 +24,7 @@ v0x freeze verify \
   --lock-file .v0x/freeze_lock.json \
   --json
 ```
-Must return `ok: true` and exit code `0`. Any executable AST drift or static-asset hash mismatch exits `1` and must be reverted before proceeding.
+Must return `ok: true` and exit code `0`. Any executable AST drift or static-asset hash mismatch exits `1` and must be reverted before proceeding. Note: `freeze verify` re-strips comments/docs without `--prune-dead`, so if Stage 2 pruned dead private functions in `.v0x/pure`, ensure those deletions are already synced back to the target repo before locking and verifying.
 
 ## 4. Hook 5 — Privacy, Credential & Path Gate
 

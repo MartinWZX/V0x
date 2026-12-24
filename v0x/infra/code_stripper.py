@@ -493,6 +493,28 @@ def strip_workspace_to_pure(
     dropped_files.sort()
     archived_test_files.sort()
 
+    # Remove stale files left over from previous strips in dest_pure_dir
+    if resolved_dst != resolved_src and not resolved_src.is_relative_to(resolved_dst):
+        written_rels = set(source_files) | set(infra_files) | set(static_files)
+        for dirpath, dirnames, filenames in os.walk(resolved_dst, topdown=False, followlinks=False):
+            if ".git" in dirnames:
+                dirnames.remove(".git")
+            cur_dst = Path(dirpath)
+            if cur_dst.name == ".git" or ".git" in cur_dst.relative_to(resolved_dst).parts:
+                continue
+            for fname in filenames:
+                if fname == ".git":
+                    continue
+                fp = cur_dst / fname
+                rel = fp.relative_to(resolved_dst).as_posix()
+                if rel not in written_rels:
+                    fp.unlink(missing_ok=True)
+            if cur_dst != resolved_dst:
+                try:
+                    cur_dst.rmdir()
+                except OSError:
+                    pass
+
     detected_stubs: list[str] = []
     removed_dead_code: list[str] = []
     if (prune_dead_private or detect_stubs) and source_files:

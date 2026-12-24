@@ -44,7 +44,13 @@ from v0x.infra.ast_indexer import (
 from v0x.infra.code_stripper import StripError, strip_workspace_to_pure
 from v0x.infra.hooks import post_strip_syntax_hook
 from v0x.infra.privacy_scanner import scan_paths, scan_repository_privacy, scan_staged_index
-from v0x.infra.worktree_manager import WorktreeError, create_worktree, ensure_v0x_info_exclude, sync_pure_dir_to_worktree
+from v0x.infra.worktree_manager import (
+    WorktreeError,
+    create_worktree,
+    ensure_v0x_info_exclude,
+    head_sha,
+    sync_pure_dir_to_worktree,
+)
 from v0x.integrations.skill_installer import (
     SkillInstallError,
     install_skill,
@@ -211,9 +217,24 @@ def strip_cmd(
     if worktree and hook1.passed:
         try:
             ensure_v0x_info_exclude(resolved_root)
-            wt_dir = resolved_root / ".v0x" / "worktrees" / "pure-baseline"
+            wt_dir = resolved_root / ".v0x" / "worktrees" / "cli" / "pure-baseline"
             if not wt_dir.is_dir():
-                create_worktree(resolved_root, wt_dir, worktree_branch)
+                base_sha = head_sha(resolved_root)
+                if not base_sha:
+                    _emit_error(
+                        "NO_COMMITS_IN_REPO",
+                        "Cannot create --worktree in a repository with no commits.",
+                        json_output=json_output,
+                    )
+                    return
+                handle = create_worktree(
+                    resolved_root,
+                    "cli",
+                    "pure-baseline",
+                    base_sha,
+                    branch_name=worktree_branch,
+                )
+                wt_dir = handle.path
             sync_pure_dir_to_worktree(res.pure_dir, wt_dir)
             wt_relpath = _display_path(wt_dir, resolved_root)
         except WorktreeError as exc:
@@ -395,6 +416,13 @@ def sandbox_cmd(
             if overlay_dir.is_absolute()
             else (project_root.resolve(strict=False) / overlay_dir).resolve(strict=False)
         )
+        if not resolved_overlay.is_dir():
+            _emit_error(
+                "OVERLAY_DIR_MISSING",
+                f"Overlay directory does not exist: {resolved_overlay}",
+                json_output=json_output,
+            )
+            return
 
     prof_lit: Literal["isolated", "live-e2e"] = "live-e2e" if profile == "live-e2e" else "isolated"
     try:
@@ -505,8 +533,16 @@ def prd_diff_cmd(
     vertical_diffs = compute_prd_to_prd_diffs(v0_prd, curr_prd)
     horizontal_diffs = compute_prd_to_prd_diffs(prev_prd, curr_prd)
 
-    if pure_dir is not None and pure_dir.is_dir():
-        ast_idx = index_repository_ast(pure_dir)
+    if pure_dir is not None:
+        resolved_pure = pure_dir.resolve(strict=False)
+        if not resolved_pure.is_dir():
+            _emit_error(
+                "PURE_DIR_MISSING",
+                f"Pure directory does not exist: {resolved_pure}",
+                json_output=json_output,
+            )
+            return
+        ast_idx = index_repository_ast(resolved_pure)
         struct_diffs = compute_structural_diffs(v0_prd, ast_idx)
         existing_keys = {(d.entity_id, d.aspect, d.verdict) for d in vertical_diffs}
         for sd in struct_diffs:
