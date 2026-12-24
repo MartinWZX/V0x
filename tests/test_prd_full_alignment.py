@@ -845,3 +845,63 @@ def test_preflight_fixes_protocol_stubs_dead_code_safety_agent4_inc_and_agent5_c
     total_pairs = sum(len(a5_payload["dispatch_meta"][p.dispatch_id]["expected_pairs"]) for p in a5_pkts)
     assert total_pairs == 1 + 45 * 2 + 2
 
+    # 6. Brownfield init_session prunes dead private code consistently with convergence round 1,
+    #    and Hook 2 failure scopes allowed_write_relpaths strictly to the failing module.
+    bf_repo = tmp_path / "bf_consistency"
+    bf_repo.mkdir()
+    subprocess.run(["git", "init", "-b", "main"], cwd=str(bf_repo), check=True, capture_output=True)
+    (bf_repo / "alpha.py").write_text(
+        "def _dead_only() -> int:\n    return 9\n\ndef live_a() -> int:\n    return 1\n",
+        encoding="utf-8",
+    )
+    (bf_repo / "beta.py").write_text("def live_b() -> int:\n    return 2\n", encoding="utf-8")
+    subprocess.run(["git", "add", "-A"], cwd=str(bf_repo), check=True)
+    subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-m", "init"],
+        cwd=str(bf_repo),
+        check=True,
+        capture_output=True,
+    )
+    bf_sm = V0xStateMachine(bf_repo)
+    bf_init = bf_sm.init_session(mode="brownfield")
+    bf_pure_alpha = (
+        bf_repo / ".v0x" / "sessions" / bf_init.session_id / "pure" / "brownfield" / "alpha.py"
+    ).read_text(encoding="utf-8")
+    assert "_dead_only" not in bf_pure_alpha
+    assert "live_a" in bf_pure_alpha
+
+    bf_row = bf_sm.ledger.get_session(bf_init.session_id)
+    assert bf_row is not None
+    bf_v0 = PRDSpec(
+        version_tag="v0",
+        source_mode="brownfield",
+        project_name="bf_consistency",
+        target_languages=["python"],
+        business_goal="Consistency test",
+        boundaries=BoundarySpec(positive_boundaries=["live_a"], negative_boundaries=["no net"]),
+        modules=[
+            ModuleSpec(entity_id="alpha.py", file_path="alpha.py", language="python", responsibility="A"),
+            ModuleSpec(entity_id="beta.py", file_path="beta.py", language="python", responsibility="B"),
+        ],
+        e2e_acceptance_scenarios=["live_a() == 1"],
+    )
+    p_bf = dict(bf_row["payload"])
+    p_bf["v0_prd"] = bf_v0.model_dump(mode="json")
+    p_bf["dev_worktree_rel"] = ".v0x/sessions/" + bf_init.session_id + "/pure/brownfield"
+    p_bf["dev_base_sha"] = "00000000"
+    p_bf["current_pure_rel"] = ".v0x/sessions/" + bf_init.session_id + "/pure/brownfield"
+    with bf_sm.ledger.write_transaction() as tx:
+        res_patch = bf_sm._handle_round_failure_or_patch(
+            tx=tx,
+            row=bf_row,
+            payload=p_bf,
+            round_num=1,
+            stage_rank=0,
+            failed_tier=TestTier.T1_FUNCTION,
+            failed_entity_ids=["alpha.py::missing_fn"],
+            vertical_diffs=[],
+            hooks=[],
+        )
+    assert res_patch.current_state == SessionState.PATCHING
+    assert res_patch.next_dispatches[0].allowed_write_relpaths == ["alpha.py"]
+

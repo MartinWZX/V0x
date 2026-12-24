@@ -674,7 +674,13 @@ class V0xStateMachine:
             # Brownfield / self_bootstrap: strip current repo to brownfield-pure, run Hook 1, dispatch Agent 1C
             bf_pure_rel = f".v0x/sessions/{sid}/pure/brownfield"
             bf_pure_dir = self.project_root / bf_pure_rel
-            strip_res = strip_workspace_to_pure(self.project_root, bf_pure_dir, registry=self.registry)
+            strip_res = strip_workspace_to_pure(
+                self.project_root,
+                bf_pure_dir,
+                registry=self.registry,
+                prune_dead_private=True,
+                extra_test_dirs=(hp.archive_tests_dir,),
+            )
             h1 = post_strip_syntax_hook(bf_pure_dir, strip_res.source_files, registry=self.registry)
             hook_results.append(h1)
             self._bump_hook_count(payload, "Hook1")
@@ -3112,12 +3118,27 @@ class V0xStateMachine:
             )
 
         # Invariant #12: NEVER return empty next_dispatches when entering PATCHING!
+        effective_diffs = list(vertical_diffs)
+        if not effective_diffs and not payload.get("failed_test_reports") and failed_entity_ids:
+            for idx_fe, feid in enumerate(failed_entity_ids, start=1):
+                clean_eid = feid.split(":", 1)[0] if ("::" not in feid and ":" in feid) else feid
+                effective_diffs.append(
+                    DiffItem(
+                        diff_id=f"hook-{round_num}-{idx_fe}",
+                        entity_id=clean_eid,
+                        aspect="structure",
+                        verdict=SemanticVerdict.MISSING,
+                        expected_spec=f"Valid entity/file for {clean_eid}",
+                        actual_spec="HOOK_FAILURE",
+                        rationale=f"Pre-test or syntax hook failed on {feid}.",
+                    )
+                )
         pkt_a6 = self._make_patch_dispatch(
             sid=sid,
             round_num=round_num,
             payload=payload,
             v0_prd=v0_prd,
-            vertical_diffs=vertical_diffs,
+            vertical_diffs=effective_diffs,
             extra_actions=extra_actions or [],
         )
         return self._accept_and_transition(
