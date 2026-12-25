@@ -49,8 +49,8 @@ v0x prd mindmap \
   --vn .v0x/prd_v<N>.json \
   --diff-report .v0x/dual_diff_r<N>.json \
   --source-dir . \
-  --html-out .v0x/mindmap.html \
+  --html-out .v0x/v0x_report.html \
   --json
 ```
 
-Present the final delivery summary: verified runnable codebase, synced engineering docs, independent 5-tier test suite, and paths to `.v0x/v0_prd_mindmap.html`, `.v0x/dual_diff_r*.html`, and `.v0x/mindmap.html`. Never echo raw secrets or local absolute host paths.
+Present the final delivery summary: verified runnable codebase, synced engineering docs, independent 5-tier test suite, and the unified single-HTML workbench `.v0x/v0x_report.html` (preserving Stage 1 PRD blueprint, all Stage 2 switchable round diffs, and Stage 3 traceability mindmap). Never echo raw secrets or local absolute host paths.

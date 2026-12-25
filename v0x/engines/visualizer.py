@@ -1,4 +1,4 @@
-"""XSS-safe Dual-Diff, PRD v0 Blueprint, and Interactive SVG Traceability Mindmap visualizers."""
+"""XSS-safe Single-HTML Workbench (PRD v0 Blueprint, Multi-Round Dual-Diff, and Traceability Mindmap)."""
 
 from __future__ import annotations
 
@@ -18,6 +18,7 @@ from v0x.infra.privacy_scanner import scan_paths, scan_text_content
 
 _DEFAULT_MAX_SOURCE_BYTES = 2 * 1024 * 1024  # 2 MiB browser OOM guard
 _DEGRADED_WINDOW_LINES = 120
+_UNIFIED_TEMPLATE_NAME = "v0x_report.html"
 
 _JINJA_ENV = Environment(
     undefined=StrictUndefined,
@@ -75,47 +76,224 @@ def _is_inside_v0x_dir(output_path: Path, repo_root: Path | None) -> bool:
     return ".v0x" in resolved_out.parts
 
 
+def _extract_json_island(html: str, script_id: str) -> dict[str, Any] | None:
+    """Safely extract and parse an embedded `<script type="application/json">` island."""
+    m = re.search(
+        rf'<script\s+id="{re.escape(script_id)}"\s+type="application/json">(.*?)</script>',
+        html,
+        flags=re.DOTALL,
+    )
+    if not m:
+        return None
+    raw = m.group(1).strip()
+    if not raw:
+        return None
+    try:
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, dict) else None
+    except json.JSONDecodeError:
+        return None
+
+
+def _round_sort_key(item: dict[str, Any]) -> tuple[int, int]:
+    phase_rank = 0 if item.get("phase") == "pre_v0_refinement" else 1
+    try:
+        rnum = int(item.get("round_num", 0))
+    except (TypeError, ValueError):
+        rnum = 0
+    return (phase_rank, rnum)
+
+
+def _upsert_round(
+    rounds: Sequence[dict[str, Any]],
+    report: DualDiffReport,
+) -> tuple[list[dict[str, Any]], int]:
+    """Insert or replace a DualDiffReport matching (phase, round_num), returning (sorted_rounds, active_idx)."""
+    entry = report.model_dump(mode="json")
+    target_key = _round_sort_key(entry)
+    merged: list[dict[str, Any]] = []
+    replaced = False
+    for existing in rounds:
+        if not isinstance(existing, dict):
+            continue
+        if _round_sort_key(existing) == target_key:
+            merged.append(entry)
+            replaced = True
+        else:
+            merged.append(existing)
+    if not replaced:
+        merged.append(entry)
+    merged.sort(key=_round_sort_key)
+    active_idx = next(
+        (i for i, r in enumerate(merged) if _round_sort_key(r) == target_key),
+        len(merged) - 1,
+    )
+    return merged, active_idx
+
+
+def _load_existing_workbench_state(output_path: Path) -> dict[str, Any]:
+    """Load existing single-HTML workbench state so updates preserve prior blueprint/rounds/mindmap."""
+    empty: dict[str, Any] = {
+        "project_name": "",
+        "v0_blueprint": None,
+        "rounds": [],
+        "final_mindmap": None,
+    }
+    resolved = Path(output_path).resolve(strict=False)
+    if not resolved.is_file():
+        return empty
+    try:
+        html = resolved.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return empty
+
+    meta = _extract_json_island(html, "v0x-workbench-meta") or {}
+    diff_island = _extract_json_island(html, "v0x-dual-diff-data") or {}
+    v0_island = _extract_json_island(html, "v0x-v0-blueprint-data")
+    mm_island = _extract_json_island(html, "v0x-mindmap-data")
+
+    rounds: list[dict[str, Any]] = []
+    raw_rounds = diff_island.get("rounds")
+    if isinstance(raw_rounds, list):
+        rounds = [r for r in raw_rounds if isinstance(r, dict) and r.get("round_num") is not None]
+    elif diff_island.get("round_num") is not None and diff_island.get("phase") is not None:
+        rounds = [diff_island]
+    rounds.sort(key=_round_sort_key)
+
+    has_v0 = bool(meta.get("has_v0_blueprint"))
+    has_final = bool(meta.get("has_final_mindmap"))
+    v0_blueprint: dict[str, Any] | None = None
+    final_mindmap: dict[str, Any] | None = None
+
+    if has_v0:
+        if v0_island and v0_island.get("nodes"):
+            v0_blueprint = v0_island
+        elif not has_final and mm_island and mm_island.get("nodes"):
+            v0_blueprint = mm_island
+    if has_final and mm_island and mm_island.get("nodes"):
+        final_mindmap = mm_island
+    elif not meta and mm_island and mm_island.get("nodes"):
+        # Legacy single-mindmap HTML fallback
+        if mm_island.get("source_files") or mm_island.get("entity_source_windows"):
+            final_mindmap = mm_island
+        else:
+            v0_blueprint = mm_island
+
+    proj_name = str(meta.get("project_name") or "")
+    if not proj_name:
+        if final_mindmap and final_mindmap.get("project_name"):
+            proj_name = str(final_mindmap["project_name"])
+        elif v0_blueprint and v0_blueprint.get("project_name"):
+            proj_name = str(v0_blueprint["project_name"])
+
+    return {
+        "project_name": proj_name,
+        "v0_blueprint": v0_blueprint,
+        "rounds": rounds,
+        "final_mindmap": final_mindmap,
+    }
+
+
 def _write_and_verify_html(
     html: str,
     output_path: Path,
     *,
     repo_root: Path | None = None,
 ) -> Path:
-    """Partitioned privacy self-check: `.v0x/` uses scan_text_content; publishable dirs use scan_paths."""
+    """Partitioned privacy self-check: pre-screen content before atomic write so existing HTML is never corrupted."""
     resolved_out = Path(output_path).resolve(strict=False)
+    pre_existed = resolved_out.exists()
     in_v0x = _is_inside_v0x_dir(resolved_out, repo_root)
 
+    # Always pre-check rendered content BEFORE touching the destination file
+    pre_rep = scan_text_content(html, f"<{resolved_out.name}>")
+    if not pre_rep.passed:
+        details = "; ".join(f"{v.category}:{v.line_number or 0}" for v in pre_rep.violations[:5])
+        raise VisualizerError(
+            "VISUALIZER_PRIVACY_BLOCKED",
+            f"Rendered visual report {resolved_out.name} failed content privacy check: {details}",
+        )
+
+    _atomic_write_utf8(resolved_out, html)
     if in_v0x or repo_root is None:
-        rep = scan_text_content(html, f"<{resolved_out.name}>")
-        if not rep.passed:
-            details = "; ".join(f"{v.category}:{v.line_number or 0}" for v in rep.violations[:5])
-            raise VisualizerError(
-                "VISUALIZER_PRIVACY_BLOCKED",
-                f"Rendered visual report {resolved_out.name} failed content privacy check: {details}",
-            )
-        _atomic_write_utf8(resolved_out, html)
         return resolved_out
 
-    # Publishable directory (e.g. docs/bootstrap_audit/ or docs/v0x_audit/) -> write & verify via scan_paths
+    # Publishable directory -> also verify via scan_paths (removing file only if newly created)
     resolved_repo = Path(repo_root).resolve(strict=False)
-    _atomic_write_utf8(resolved_out, html)
     if resolved_out.is_relative_to(resolved_repo):
         rel = resolved_out.relative_to(resolved_repo).as_posix()
         rep = scan_paths(resolved_repo, [rel])
-    else:
-        rep = scan_text_content(html, f"<{resolved_out.name}>")
-
-    if not rep.passed:
-        try:
-            resolved_out.unlink()
-        except OSError:
-            pass
-        details = "; ".join(f"{v.category}:{v.file_relpath}:{v.line_number or 0}" for v in rep.violations[:5])
-        raise VisualizerError(
-            "VISUALIZER_PRIVACY_BLOCKED",
-            f"Publishable visual artifact failed scan_paths privacy check and was removed: {details}",
-        )
+        if not rep.passed:
+            if not pre_existed:
+                try:
+                    resolved_out.unlink()
+                except OSError:
+                    pass
+            details = "; ".join(f"{v.category}:{v.file_relpath}:{v.line_number or 0}" for v in rep.violations[:5])
+            raise VisualizerError(
+                "VISUALIZER_PRIVACY_BLOCKED",
+                f"Publishable visual artifact failed scan_paths privacy check: {details}",
+            )
     return resolved_out
+
+
+def _render_workbench_html(
+    output_path: Path,
+    *,
+    project_name: str,
+    active_view: str,
+    v0_blueprint: dict[str, Any] | None,
+    rounds: Sequence[dict[str, Any]],
+    active_round_index: int,
+    final_mindmap: dict[str, Any] | None,
+    repo_root: Path | None = None,
+) -> Path:
+    """Render the unified single-HTML workbench containing blueprint, multi-round diffs, and mindmap."""
+    rounds_list = [r for r in rounds if isinstance(r, dict)]
+    has_v0 = bool(v0_blueprint)
+    has_diff = bool(rounds_list)
+    has_final = bool(final_mindmap)
+
+    if rounds_list:
+        safe_idx = max(0, min(active_round_index, len(rounds_list) - 1))
+        active_round = rounds_list[safe_idx]
+        dual_diff_payload: dict[str, Any] = {
+            **active_round,
+            "rounds": rounds_list,
+            "active_round_index": safe_idx,
+        }
+    else:
+        dual_diff_payload = {"rounds": [], "active_round_index": 0}
+
+    # Avoid duplicating Stage-1 payload when final mindmap has not yet been rendered:
+    # `#v0x-mindmap-data` always holds final_mindmap if present, else v0_blueprint, else {}.
+    if has_final:
+        mindmap_island: dict[str, Any] = final_mindmap or {}
+        v0_island: dict[str, Any] = v0_blueprint or {}
+    elif has_v0:
+        mindmap_island = v0_blueprint or {}
+        v0_island = {}
+    else:
+        mindmap_island = {}
+        v0_island = {}
+
+    meta_payload: dict[str, Any] = {
+        "schema": "v0x_workbench_v1",
+        "project_name": project_name or "V0x",
+        "active_view": active_view,
+        "has_v0_blueprint": has_v0,
+        "has_dual_diff": has_diff,
+        "has_final_mindmap": has_final,
+    }
+
+    template = _JINJA_ENV.from_string(_load_html_template(_UNIFIED_TEMPLATE_NAME))
+    html = template.render(
+        workbench_meta_json=safe_embed_json(meta_payload),
+        dual_diff_json=safe_embed_json(dual_diff_payload),
+        v0_blueprint_json=safe_embed_json(v0_island),
+        mindmap_json=safe_embed_json(mindmap_island),
+    )
+    return _write_and_verify_html(html, output_path, repo_root=repo_root)
 
 
 def render_dual_diff_html(
@@ -123,12 +301,32 @@ def render_dual_diff_html(
     output_path: Path,
     *,
     repo_root: Path | None = None,
+    history_reports: Sequence[DualDiffReport] | None = None,
+    project_name: str | None = None,
+    preserve_existing: bool = True,
 ) -> Path:
-    """Render lightweight XSS-safe Dual-Diff report HTML with partitioned privacy check."""
-    template = _JINJA_ENV.from_string(_load_html_template("dual_diff_report.html"))
-    payload_json = safe_embed_json(report.model_dump(mode="json"))
-    html = template.render(payload_json=payload_json)
-    return _write_and_verify_html(html, output_path, repo_root=repo_root)
+    """Render/update single-HTML workbench with multi-round Dual-Diff history and partitioned privacy check."""
+    state = (
+        _load_existing_workbench_state(output_path)
+        if preserve_existing
+        else {"project_name": "", "v0_blueprint": None, "rounds": [], "final_mindmap": None}
+    )
+    rounds: list[dict[str, Any]] = list(state["rounds"])
+    for prev in history_reports or ():
+        rounds, _ = _upsert_round(rounds, prev)
+    rounds, active_idx = _upsert_round(rounds, report)
+
+    resolved_project = project_name or state["project_name"] or "V0x"
+    return _render_workbench_html(
+        output_path,
+        project_name=resolved_project,
+        active_view="dual_diff",
+        v0_blueprint=state["v0_blueprint"],
+        rounds=rounds,
+        active_round_index=active_idx,
+        final_mindmap=state["final_mindmap"],
+        repo_root=repo_root,
+    )
 
 
 def _extract_120_line_window(file_text: str, start_line: int | None, end_line: int | None) -> tuple[int, str]:
@@ -411,8 +609,9 @@ def render_prd_v0_mindmap_html(
     repo_root: Path | None = None,
     audit_links: dict[str, Any] | None = None,
     version_label: str = "PRD v0 Blueprint (100% Locked)",
+    preserve_existing: bool = True,
 ) -> Path:
-    """Render pure PRD Blueprint Mindmap (Root=PRD -> submodules -> modules -> types/functions)."""
+    """Render/update single-HTML workbench with pure PRD Blueprint (preserving existing rounds/mindmap)."""
     root_id = f"project::{project_name}"
     root_label = (
         f"PRD v0 · {project_name}"
@@ -610,9 +809,22 @@ def render_prd_v0_mindmap_html(
         },
         "audit_links": audit_links or {},
     }
-    template = _JINJA_ENV.from_string(_load_html_template("interactive_mindmap.html"))
-    html = template.render(payload_json=safe_embed_json(payload))
-    return _write_and_verify_html(html, output_path, repo_root=repo_root)
+    state = (
+        _load_existing_workbench_state(output_path)
+        if preserve_existing
+        else {"project_name": "", "v0_blueprint": None, "rounds": [], "final_mindmap": None}
+    )
+    rounds = list(state["rounds"])
+    return _render_workbench_html(
+        output_path,
+        project_name=project_name,
+        active_view="v0_blueprint",
+        v0_blueprint=payload,
+        rounds=rounds,
+        active_round_index=max(0, len(rounds) - 1),
+        final_mindmap=state["final_mindmap"],
+        repo_root=repo_root,
+    )
 
 
 def render_interactive_mindmap_html(
@@ -628,8 +840,11 @@ def render_interactive_mindmap_html(
     audit_links: dict[str, Any] | None = None,
     version_label: str = "Final vn Architecture",
     max_total_source_bytes: int = _DEFAULT_MAX_SOURCE_BYTES,
+    preserve_existing: bool = True,
+    extra_diff_reports: Sequence[DualDiffReport] | None = None,
+    active_view: str = "final_mindmap",
 ) -> Path:
-    """Render XSS-safe interactive SVG mindmap HTML with AST overwrite, globals, and 2MB fallback."""
+    """Render/update single-HTML workbench with full SVG traceability mindmap and AST overwrite."""
     resolved_ws = Path(workspace_root).resolve(strict=False)
 
     # Pre-read source files from ASTIndex + caller nodes so global variables also get exact line numbers
@@ -696,7 +911,23 @@ def render_interactive_mindmap_html(
         "audit_links": audit_links or {},
     }
 
-    template = _JINJA_ENV.from_string(_load_html_template("interactive_mindmap.html"))
-    payload_json = safe_embed_json(payload)
-    html = template.render(payload_json=payload_json)
-    return _write_and_verify_html(html, output_path, repo_root=repo_root)
+    state = (
+        _load_existing_workbench_state(output_path)
+        if preserve_existing
+        else {"project_name": "", "v0_blueprint": None, "rounds": [], "final_mindmap": None}
+    )
+    rounds: list[dict[str, Any]] = list(state["rounds"])
+    active_idx = max(0, len(rounds) - 1)
+    for dr in extra_diff_reports or ():
+        rounds, active_idx = _upsert_round(rounds, dr)
+
+    return _render_workbench_html(
+        output_path,
+        project_name=project_name,
+        active_view=active_view,
+        v0_blueprint=state["v0_blueprint"],
+        rounds=rounds,
+        active_round_index=active_idx,
+        final_mindmap=payload,
+        repo_root=repo_root,
+    )

@@ -28,7 +28,7 @@ Deterministic Python Toolkit (v0x/, zero LLM SDK, zero MCP, zero dead runtime co
   ├── infra/privacy_scanner.py Error/warning graded privacy, credential, and absolute-path scanner
   ├── engines/test_runner.py   Dual-profile sandbox runner (`isolated`|`live-e2e`) + receipt anti-fabrication gate
   ├── engines/diff_engine.py   Key-level Dual-Diff, Agent 4 semantic reconciliation, `merge_prd_specs`
-  ├── engines/visualizer.py    XSS-safe read-only HTML generators (`dual_diff_report`, `interactive_mindmap`)
+  ├── engines/visualizer.py    XSS-safe unified single-HTML workbench generator (`v0x_report.html` with in-HTML round switching)
   └── integrations/skill_installer.py  Multi-host Skill/rule installer
 ```
 

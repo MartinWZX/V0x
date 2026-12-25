@@ -741,7 +741,12 @@ def prd_diff_cmd(
     ),
     round_num: int = typer.Option(1, "--round", help="Iteration round number."),
     theta: float = typer.Option(DEFAULT_ALIGNMENT_THRESHOLD, "--theta", help="Alignment threshold percent (0-100)."),
-    html_out: Optional[Path] = typer.Option(None, "--html-out", help="Optional path to render read-only Dual-Diff HTML."),
+    history_reports: Optional[list[Path]] = typer.Option(
+        None,
+        "--history-report",
+        help="Optional previous DualDiffReport JSON file(s) to merge into the single HTML report.",
+    ),
+    html_out: Optional[Path] = typer.Option(None, "--html-out", help="Optional path to render/update unified single-HTML report."),
     repo_root: Optional[Path] = typer.Option(None, "--repo-root", help="Optional repo root for privacy-verified HTML write."),
     json_output: bool = typer.Option(False, "--json", help="Emit JSON output to stdout."),
 ) -> None:
@@ -875,10 +880,32 @@ def prd_diff_cmd(
         field_alignment_stats=v_stats,
     )
 
+    loaded_history: list[DualDiffReport] = []
+    for hp in history_reports or ():
+        resolved_hp = hp.resolve(strict=False)
+        if not resolved_hp.is_file():
+            _emit_error(
+                "HISTORY_REPORT_MISSING",
+                f"History report not found: {resolved_hp}",
+                json_output=json_output,
+            )
+            return
+        try:
+            loaded_history.append(DualDiffReport.model_validate_json(resolved_hp.read_text(encoding="utf-8")))
+        except Exception as exc:
+            _emit_error("INVALID_HISTORY_REPORT", str(exc), json_output=json_output)
+            return
+
     html_path: str | None = None
     if html_out is not None:
         try:
-            rendered = render_dual_diff_html(report, html_out, repo_root=repo_root)
+            rendered = render_dual_diff_html(
+                report,
+                html_out,
+                repo_root=repo_root,
+                history_reports=loaded_history or None,
+                project_name=v0_prd.project_name,
+            )
             html_path = str(rendered)
         except VisualizerError as exc:
             _emit_error(exc.code, exc.message, json_output=json_output)
@@ -924,12 +951,14 @@ def prd_mindmap_cmd(
     }
     if vn_prd is not None:
         audit_summary["converged_version_tag"] = vn_prd.version_tag
+    extra_diff_reports: list[DualDiffReport] = []
     if diff_report is not None:
         if not diff_report.is_file():
             _emit_error("DIFF_REPORT_MISSING", f"Diff report not found: {diff_report}", json_output=json_output)
             return
         try:
             dr = DualDiffReport.model_validate_json(diff_report.read_text(encoding="utf-8"))
+            extra_diff_reports.append(dr)
             audit_summary["alignment_score"] = dr.alignment_score
             audit_summary["is_converged"] = dr.is_converged
             audit_summary["round_num"] = dr.round_num
@@ -1020,6 +1049,7 @@ def prd_mindmap_cmd(
                 repo_root=repo_root,
                 audit_summary=audit_summary,
                 version_label=label or default_lbl,
+                extra_diff_reports=extra_diff_reports or None,
             )
     except VisualizerError as exc:
         _emit_error(exc.code, exc.message, json_output=json_output)

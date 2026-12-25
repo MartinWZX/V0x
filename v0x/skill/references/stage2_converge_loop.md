@@ -87,7 +87,7 @@ v0x strip \
 
 ## 4. Schema Key-Level Dual-Diff, Semantic Equivalence Judge & Read-Only HTML
 
-1. Compute initial key-level Dual-Diff (omit `--prev` on Round 1; pass `--prev .v0x/prd_v<N-1>.json` on Round ≥ 2):
+1. Compute initial key-level Dual-Diff and **always update the same single HTML file `.v0x/v0x_report.html`** so every round accumulates and can be switched inside the HTML (omit `--prev` on Round 1; pass `--prev .v0x/prd_v<N-1>.json` on Round ≥ 2):
    ```bash
    v0x prd diff \
      --v0 .v0x/prd_v0.json \
@@ -98,12 +98,12 @@ v0x strip \
      --round <N> \
      --theta <theta> \
      --judge-slice-out .v0x/judge_slice_r<N>.json \
-     --html-out .v0x/dual_diff_r<N>.html \
+     --html-out .v0x/v0x_report.html \
      --json
    ```
-2. If `needs_semantic_judge == true`: spawn a **fresh isolated Agent 4 (Dual-PRD Judge)** passing ONLY `.v0x/judge_slice_r<N>.json` (never internal source code) to emit `.v0x/judgments_r<N>.json` (`SemanticJudgmentBatch`), then re-run `v0x prd diff` with `--judgments .v0x/judgments_r<N>.json` and save the final report JSON to `.v0x/dual_diff_r<N>.json` + `.v0x/dual_diff_r<N>.html`.
+2. If `needs_semantic_judge == true`: spawn a **fresh isolated Agent 4 (Dual-PRD Judge)** passing ONLY `.v0x/judge_slice_r<N>.json` (never internal source code) to emit `.v0x/judgments_r<N>.json` (`SemanticJudgmentBatch`), then re-run `v0x prd diff` with `--judgments .v0x/judgments_r<N>.json` and save the final report JSON to `.v0x/dual_diff_r<N>.json`, updating the same `.v0x/v0x_report.html` (Round `N` is replaced in-place while prior rounds remain switchable inside the HTML).
    - Deterministic guard: `--judgments` can reconcile free-text wording equivalence (`responsibility`, `business_goal`, contracts) ONLY — structural `MISSING`/`REDUNDANT` entities, dependencies, calls, and `STUB_OR_UNIMPLEMENTED_BODY` violations can NEVER be excused.
-3. Present `.v0x/dual_diff_r<N>.html` to highlight both adjacent changes (`PRD Vn` vs `PRD Vn-1`) and baseline alignment (`PRD Vn` vs `PRD V0x`).
+3. Present `.v0x/v0x_report.html` (switching rounds directly inside the single HTML) to highlight both adjacent changes (`PRD Vn` vs `PRD Vn-1`) and baseline alignment (`PRD Vn` vs `PRD V0x`).
 
 ## 5. Convergence Gate & Bidirectional Patching
 

@@ -135,7 +135,7 @@ V0x 同时支持 **显式技能指令调用（`/v0x` 或 `$v0x`，推荐）** �
 - **Stage 1（逆向/融合 + CLI Grill-me）**：
   - 存量项目先由全新盲测 **Agent 3** 客观逆向推导 `.v0x/prd_baseline.json`（禁止传入新提示词、注释与文档）；若附带改造提示词，再将基线 PRD 与提示词融合识别增量与冲突。
   - 进入交互式 **CLI Grill-me**（每题给出选项 + 1 条推荐建议），将**对齐度阈值 $\theta$**（默认推荐 `95%–98%`）与正/负向边界一并确认。
-  - 校验 `.v0x/prd_v0.json` 后渲染只读 HTML 蓝图 **`.v0x/v0_prd_mindmap.html`**，经你确认后进入编码阶段。
+  - 校验 `.v0x/prd_v0.json` 后渲染只读 HTML 蓝图至单文件工作台 **`.v0x/v0x_report.html`**，经你确认后进入编码阶段。
 
 ### 第 3 步：Stage 2 纯代码工作树收敛闭环（`V1 → V2 → ... → VN`）
 
@@ -143,7 +143,7 @@ V0x 同时支持 **显式技能指令调用（`/v0x` 或 `$v0x`，推荐）** �
 1. **原地净化提交**：`v0x strip --sync-worktree --prune-dead --detect-stubs --fail-on-stubs --commit-message ...`（阻断占位/伪实现）。
 2. **Hook 3 冻结检查 + 三窗口五层测试**：以 `--strict-tests` 在外部临时沙箱运行 `L1/L2`、`L3/L4`（`isolated`）与 `L5` 纯黑盒 E2E（`live-e2e`），测试脚本持久化在 `.v0x/tests-sandbox/five_tier/`；连续 2 轮未变且通过的模块自动冻结。
 3. **盲测逆向 `PRD Vn`**：小仓库全量逆向，大仓库执行 `v0x slice --since HEAD~1 --with-1hop` 仅逆向变更模块再经 `v0x prd merge` 拼接并清理已删模块。
-4. **键级 Dual-Diff + 语义裁决 + HTML 报告**：执行 `v0x prd diff`；需要时由全新 **Agent 4** 仅对 `--judge-slice-out` 输出语义等价裁决（不可豁免结构/依赖/Stub 差异），并输出 **`.v0x/dual_diff_r<N>.html`**。
+4. **键级 Dual-Diff + 语义裁决 + 单文件 HTML 累加**：执行 `v0x prd diff`；需要时由全新 **Agent 4** 仅对 `--judge-slice-out` 输出语义等价裁决（不可豁免结构/依赖/Stub 差异），并将本轮结果合并写入 **`.v0x/v0x_report.html`**（页面内支持切换查看每一轮 Diff）。
 5. **双向修补与退出**：未收敛由全新 **Agent 2** 在 `pure-baseline` 增删修补（冻结模块只读）；满足相邻稳态、`alignment_score >= theta` 且五层测试全过即退出闭环。
 
 ### 第 4 步：Stage 3 AST 冻结锁、文档回填与交付
@@ -152,7 +152,7 @@ V0x 同时支持 **显式技能指令调用（`/v0x` 或 `$v0x`，推荐）** �
 2. 全新 **Agent 6** 补齐文档与注释（入口 B 保护成熟人工文档，仅修正漂移章节）。
 3. `v0x freeze verify`（Hook 4）验证零可执行逻辑漂移。
 4. 交付五层测试并运行 `v0x sandbox --cleanup`，执行 `v0x privacy --project-root . --json`（Hook 5 必须退出 `0`）。
-5. 渲染最终全链路代码追溯脑图 **`.v0x/mindmap.html`**。
+5. 更新 **`.v0x/v0x_report.html`** 写入最终全链路代码追溯脑图页签（保留蓝图与全部历史轮次 Diff）。
 
 ### 各智能体落盘路径与调用速查表
 
@@ -166,11 +166,9 @@ V0x 同时支持 **显式技能指令调用（`/v0x` 或 `$v0x`，推荐）** �
 
 > 不输入斜杠指令时，也可直接用自然语言触发（如 *"请用 V0x 工作流接管这个存量项目，阈值设为 98%"* 或 *"对该仓库做一次纯代码 1-hop 盲审与隐私扫描"*）。
 
-### 核心 `.v0x/` 只读 HTML 可视化产物（用浏览器直接打开）
+### 核心 `.v0x/` 单文件只读 HTML 可视化产物（用浏览器直接打开）
 
-- `.v0x/v0_prd_mindmap.html` — Stage 1 `PRD V0x` 蓝图确认
-- `.v0x/dual_diff_r<N>.html` — Stage 2 每轮键级双重比对（相邻 Diff + 基线 Diff + 冻结模块）
-- `.v0x/mindmap.html` — Stage 3 全链路代码追溯脑图（`PRD V0x` ↔ `PRD VN` → 子模块 → 模块 → 类/类型 → 函数/方法 → 字段/全局/局部变量）
+- `.v0x/v0x_report.html` — 全生命周期统一单文件 HTML 工作台，顶部页签切换：**PRD v0 蓝图** / **迭代 Diff（支持在 HTML 内切换第 1..N 轮）** / **全链路代码追溯脑图**（`PRD V0x` ↔ `PRD VN` → 子模块 → 模块 → 类/类型 → 函数/方法 → 字段/全局/局部变量）
 
 ---
 
@@ -194,7 +192,7 @@ v0x slice --pure-dir .v0x/pure --modules app.py --with-1hop --json
 
 # 4. PRD 校验 / 合并 / 键级 Diff / 脑图渲染
 v0x prd validate .v0x/prd_v0.json --json
-v0x prd diff --v0 .v0x/prd_v0.json --curr .v0x/prd_v1.json --pure-dir .v0x/pure --html-out .v0x/dual_diff_r1.html --json
+v0x prd diff --v0 .v0x/prd_v0.json --curr .v0x/prd_v1.json --pure-dir .v0x/pure --html-out .v0x/v0x_report.html --json
 
 # 5. 冻结检查 / 锁定同步 / Hook 4 零逻辑漂移验证
 v0x freeze check-modules --pure-dir .v0x/pure --state-file .v0x/freeze_state.json --verify-only --json
@@ -231,7 +229,7 @@ V0x/
     ├── engines/                  # test_runner / diff_engine / visualizer
     ├── integrations/             # skill_installer.py 与 manifests/AGENTS.md
     ├── skill/                    # SKILL.md 与 references/（5 份阶段与隔离手册）
-    └── templates/                # dual_diff_report.html / interactive_mindmap.html
+    └── templates/                # v0x_report.html（统一单文件 HTML 工作台）
 ```
 
 > 旧版 v0.1.0（巨石状态机、自研驱动层、MCP Server、实时 SSE 仪表盘）已归档至本地 Git 标签 `v0.1.0-legacy`。

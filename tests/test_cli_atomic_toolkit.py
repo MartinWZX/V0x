@@ -718,3 +718,48 @@ def test_end_to_end_worktree_pure_loop_freeze_guard_merge_judgments_and_sandbox_
     assert ".cursor/skills/v0x/SKILL.md" in st_data["installed"]
     mock_cli.assert_called_once()
 
+
+def test_prd_diff_accumulates_multiple_rounds_in_single_html(tmp_path: Path) -> None:
+    import re
+
+    v0_p = tmp_path / "v0.json"
+    v1_p = tmp_path / "v1.json"
+    v2_p = tmp_path / "v2.json"
+    v0_p.write_text(_sample_prd("V0x", responsibility="Add two ints").model_dump_json(indent=2), encoding="utf-8")
+    v1_p.write_text(_sample_prd("v1", responsibility="Sum two integers").model_dump_json(indent=2), encoding="utf-8")
+    v2_p.write_text(_sample_prd("v2", responsibility="Add two ints").model_dump_json(indent=2), encoding="utf-8")
+
+    single_html = tmp_path / "v0x_report.html"
+    r1 = runner.invoke(
+        app,
+        ["prd", "diff", "--v0", str(v0_p), "--curr", str(v1_p), "--round", "1", "--html-out", str(single_html), "--json"],
+    )
+    assert r1.exit_code == 0, r1.output
+    r2 = runner.invoke(
+        app,
+        [
+            "prd",
+            "diff",
+            "--v0",
+            str(v0_p),
+            "--prev",
+            str(v1_p),
+            "--curr",
+            str(v2_p),
+            "--round",
+            "2",
+            "--html-out",
+            str(single_html),
+            "--json",
+        ],
+    )
+    assert r2.exit_code == 0, r2.output
+    html = single_html.read_text(encoding="utf-8")
+    m = re.search(r'<script id="v0x-dual-diff-data" type="application/json">(.*?)</script>', html, flags=re.DOTALL)
+    assert m is not None
+    payload = json.loads(m.group(1))
+    assert len(payload["rounds"]) == 2
+    assert [r["round_num"] for r in payload["rounds"]] == [1, 2]
+    assert payload["active_round_index"] == 1
+    assert payload["rounds"][1]["current_version_tag"] == "v2"
+

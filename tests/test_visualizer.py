@@ -247,3 +247,134 @@ def test_dual_diff_v0x_partitioned_privacy_and_block_on_leak(tmp_path: Path) -> 
         render_dual_diff_html(leaked_report, leaked_out, repo_root=tmp_path)
     assert exc.value.code == "VISUALIZER_PRIVACY_BLOCKED"
     assert not leaked_out.exists()
+
+
+def test_single_html_lifecycle_multi_round_upsert_and_preservation(tmp_path: Path) -> None:
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "calc.py").write_text("def add(a: int, b: int) -> int:\n    return a + b\n", encoding="utf-8")
+    ast_idx = index_repository_ast(ws)
+    prd = PRDSpec(
+        version_tag="V0x",
+        source_mode="greenfield",
+        project_name="SingleDemo",
+        target_languages=["python"],
+        business_goal="Single HTML iterative diff workbench test",
+        boundaries=BoundarySpec(positive_boundaries=["add"], negative_boundaries=["no net"]),
+        modules=[
+            ModuleSpec(
+                entity_id="calc.py",
+                file_path="calc.py",
+                language="python",
+                responsibility="Math",
+                functions=[
+                    FunctionSpec(
+                        entity_id="calc.py::add",
+                        name="add",
+                        language="python",
+                        signature="def add(a: int, b: int) -> int",
+                        responsibility="Sum two ints",
+                        inputs_contract=["a: int", "b: int"],
+                        outputs_contract=["int"],
+                    )
+                ],
+            )
+        ],
+        e2e_acceptance_scenarios=["add(1, 2) == 3"],
+    )
+
+    out_html = tmp_path / "v0x_report.html"
+
+    # 1. Stage 1 blueprint
+    render_prd_v0_mindmap_html("SingleDemo", prd, out_html, repo_root=tmp_path)
+    meta1 = _extract_embedded_json(out_html.read_text(encoding="utf-8"), "v0x-workbench-meta")
+    assert meta1["has_v0_blueprint"] is True
+    assert meta1["has_dual_diff"] is False
+    assert meta1["has_final_mindmap"] is False
+
+    # 2. Stage 2 Round 1 preserves v0_blueprint
+    r1 = DualDiffReport(
+        phase="post_v0_convergence",
+        round_num=1,
+        anchor_version_tag="V0x",
+        prev_version_tag="V0x",
+        current_version_tag="v1",
+        stage_rank=5,
+        alignment_score=65.0,
+        alignment_threshold=98.0,
+        progress_fingerprint="fp1",
+        is_converged=False,
+    )
+    render_dual_diff_html(r1, out_html, repo_root=tmp_path, project_name="SingleDemo")
+    html2 = out_html.read_text(encoding="utf-8")
+    meta2 = _extract_embedded_json(html2, "v0x-workbench-meta")
+    diff2 = _extract_embedded_json(html2, "v0x-dual-diff-data")
+    assert meta2["has_v0_blueprint"] is True
+    assert meta2["has_dual_diff"] is True
+    assert len(diff2["rounds"]) == 1  # type: ignore[arg-type]
+    assert diff2["rounds"][0]["alignment_score"] == 65.0  # type: ignore[index]
+
+    # 3. Re-running Round 1 replaces in-place instead of duplicating
+    r1_updated = r1.model_copy(update={"alignment_score": 80.0, "progress_fingerprint": "fp1b"})
+    render_dual_diff_html(r1_updated, out_html, repo_root=tmp_path)
+    diff3 = _extract_embedded_json(out_html.read_text(encoding="utf-8"), "v0x-dual-diff-data")
+    assert len(diff3["rounds"]) == 1  # type: ignore[arg-type]
+    assert diff3["rounds"][0]["alignment_score"] == 80.0  # type: ignore[index]
+
+    # 4. Round 2 appends while preserving Round 1
+    r2 = DualDiffReport(
+        phase="post_v0_convergence",
+        round_num=2,
+        anchor_version_tag="V0x",
+        prev_version_tag="v1",
+        current_version_tag="v2",
+        stage_rank=7,
+        alignment_score=100.0,
+        alignment_threshold=98.0,
+        adjacent_steady_state=True,
+        frozen_module_ids=["calc.py"],
+        progress_fingerprint="fp2",
+        is_converged=True,
+    )
+    render_dual_diff_html(r2, out_html, repo_root=tmp_path)
+    diff4 = _extract_embedded_json(out_html.read_text(encoding="utf-8"), "v0x-dual-diff-data")
+    assert len(diff4["rounds"]) == 2  # type: ignore[arg-type]
+    assert diff4["active_round_index"] == 1
+    assert diff4["rounds"][0]["round_num"] == 1  # type: ignore[index]
+    assert diff4["rounds"][1]["round_num"] == 2  # type: ignore[index]
+
+    # 5. Stage 3 final mindmap preserves v0_blueprint and both rounds
+    render_interactive_mindmap_html(
+        "SingleDemo",
+        prd,
+        [],
+        ast_idx,
+        workspace_root=ws,
+        output_path=out_html,
+        repo_root=tmp_path,
+        audit_summary={"converged_version_tag": "v2", "alignment_score": 100.0},
+    )
+    final_html = out_html.read_text(encoding="utf-8")
+    meta_f = _extract_embedded_json(final_html, "v0x-workbench-meta")
+    diff_f = _extract_embedded_json(final_html, "v0x-dual-diff-data")
+    v0_f = _extract_embedded_json(final_html, "v0x-v0-blueprint-data")
+    mm_f = _extract_embedded_json(final_html, "v0x-mindmap-data")
+    assert meta_f["has_v0_blueprint"] is True
+    assert meta_f["has_dual_diff"] is True
+    assert meta_f["has_final_mindmap"] is True
+    assert len(diff_f["rounds"]) == 2  # type: ignore[arg-type]
+    assert len(v0_f["nodes"]) > 0  # type: ignore[arg-type]
+    assert "calc.py" in mm_f["source_files"]  # type: ignore[operator]
+
+    # 6. Privacy check passes cleanly
+    assert scan_paths(tmp_path, ["v0x_report.html"]).passed
+
+    # 7. Privacy failure on update leaves existing valid HTML intact
+    leaked_path = "/" + "Users" + "/alice/secret"
+    bad_r3 = r2.model_copy(update={"round_num": 3, "raw_prompt_banner": leaked_path})
+    with pytest.raises(VisualizerError) as exc:
+        render_dual_diff_html(bad_r3, out_html, repo_root=tmp_path)
+    assert exc.value.code == "VISUALIZER_PRIVACY_BLOCKED"
+    assert out_html.is_file()
+    still_ok = _extract_embedded_json(out_html.read_text(encoding="utf-8"), "v0x-dual-diff-data")
+    assert len(still_ok["rounds"]) == 2  # type: ignore[arg-type]

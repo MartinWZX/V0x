@@ -82,10 +82,10 @@ v0x prd merge --base .v0x/prd_v1.json --patch .v0x/prd_patch_r2.json \
   --slice-file .v0x/slice_r2.json --version-tag v2 --output .v0x/prd_v2.json --json
 v0x prd diff --v0 .v0x/prd_v0.json --prev .v0x/prd_v1.json --curr .v0x/prd_v2.json \
   --pure-dir .v0x/pure --freeze-state .v0x/freeze_state.json \
-  --judge-slice-out .v0x/judge_slice_r2.json --html-out .v0x/dual_diff_r2.html --json
+  --judge-slice-out .v0x/judge_slice_r2.json --html-out .v0x/v0x_report.html --json
 v0x prd mindmap --v0 .v0x/prd_v0.json --vn .v0x/prd_v2.json \
   --diff-report .v0x/dual_diff_r2.json --source-dir <PROJECT_DIR> \
-  --html-out .v0x/mindmap.html --json
+  --html-out .v0x/v0x_report.html --json
 
 # 5. Track 2-round module freeze, Stage-3 lock + three-set sync, and Hook 4 AST verify
 v0x freeze check-modules --pure-dir .v0x/pure --state-file .v0x/freeze_state.json --verify-only --json

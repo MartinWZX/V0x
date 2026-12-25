@@ -64,11 +64,11 @@ Act as **Agent 1 (Requirement Clarifier)** in CLI using structured multiple-choi
    ```bash
    v0x prd validate .v0x/prd_v0.json --json
    ```
-2. Render the read-only HTML blueprint of `PRD V0x`:
+2. Render/update the unified single-HTML workbench with the read-only blueprint of `PRD V0x`:
    ```bash
-   v0x prd mindmap --v0 .v0x/prd_v0.json --html-out .v0x/v0_prd_mindmap.html --json
+   v0x prd mindmap --v0 .v0x/prd_v0.json --html-out .v0x/v0x_report.html --json
    ```
-3. Present `.v0x/v0_prd_mindmap.html` to the user and **obtain explicit confirmation** before starting Stage 2 coding.
+3. Present `.v0x/v0x_report.html` to the user and **obtain explicit confirmation** before starting Stage 2 coding.
 4. Prepare the isolated `pure-baseline` worktree and launch initial V1 development:
    - For **Entry A (`greenfield`)**: initialize the empty pure-baseline worktree first:
      ```bash

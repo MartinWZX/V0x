@@ -105,8 +105,7 @@
 | | `v0x/skill/references/stage2_converge_loop.md` | Stage 2 原地净化、Hook 3、三窗口五层测试、盲测逆向、Dual-Diff 与收敛闭环手册 |
 | | `v0x/skill/references/stage3_freeze_hydrate.md` | Stage 3 冻结锁与三集合同步、文档回填、Hook 4/5 门禁与追溯脑图交付手册 |
 | | `v0x/skill/references/subagent_contracts.md` | Agent 1–6 六角色隔离矩阵、允许输入白名单与严格盲区定义 |
-| **HTML 模板** | `v0x/templates/dual_diff_report.html` | 只读键级 Dual-Diff 报告 Jinja2 模板 |
-| | `v0x/templates/interactive_mindmap.html` | 只读交互式 PRD 蓝图与全链路代码追溯脑图 Jinja2 模板 |
+| **HTML 模板** | `v0x/templates/v0x_report.html` | 统一单文件 HTML 工作台 Jinja2 模板（整合 PRD 蓝图、多轮切换 Dual-Diff 与全链路代码追溯脑图） |
 
 ### 2.3 文档与架构图 `docs/`
 
@@ -313,7 +312,7 @@ V0x 同时支持 **显式指令调用（`/v0x` / `$v0x`，推荐）** 与 **自�
      - 严格：`97%–99%`（默认 `99.0%`）
      - 零差异绝对对齐：`100%`
      - 默认辅助参数：`max_rounds = 6`，`freeze_consecutive_rounds = 2`。
-   - 产出并校验 `.v0x/prd_v0.json`（`v0x prd validate`），渲染只读 HTML 蓝图 **`.v0x/v0_prd_mindmap.html`**，经你**明确确认**后进入 Stage 2 编码（入口 A 先用 `--allow-empty` 初始化空 `pure-baseline` worktree）。
+   - 产出并校验 `.v0x/prd_v0.json`（`v0x prd validate`），渲染只读 HTML 蓝图至单文件工作台 **`.v0x/v0x_report.html`**，经你**明确确认**后进入 Stage 2 编码（入口 A 先用 `--allow-empty` 初始化空 `pure-baseline` worktree）。
 
 4. **Stage 2 — 纯代码基线收敛闭环（`V1 → V2 → ... → VN`）**
    每轮均在独立 `.v0x/worktrees/cli/pure-baseline` 中进行：
@@ -325,7 +324,7 @@ V0x 同时支持 **显式指令调用（`/v0x` / `$v0x`，推荐）** 与 **自�
       - **Window 5C**：L5 全项目纯黑盒 E2E（隐藏全部源码，仅基于 `PRD V0x` 验收契约与外部接口，`live-e2e` 沙箱）
    4. **更新模块冻结追踪**：连续 2 轮代码未变且测试全过的模块自动锁定进 `frozen_module_ids`。
    5. **盲测逆向 `PRD Vn`**：第 1 轮全量切片；第 `N ≥ 2` 轮执行 `v0x slice --since HEAD~1 --with-1hop`，小仓库全量逆向（`full_small_repo`），大仓库仅逆向变更模块并由 `v0x prd merge` 确定性拼接且同步清理已删模块。
-   6. **键级 Dual-Diff + 语义等价裁决 + 只读 HTML**：执行 `v0x prd diff`；若 `needs_semantic_judge == true`，拉起全新 **Agent 4** 仅审阅 `--judge-slice-out` 输出语义裁决 JSON（结构缺失/冗余、依赖/调用差异和 Stub 违规永远不可被豁免），并生成 **`.v0x/dual_diff_r<N>.html`**。
+   6. **键级 Dual-Diff + 语义等价裁决 + 单文件 HTML 累加**：执行 `v0x prd diff`；若 `needs_semantic_judge == true`，拉起全新 **Agent 4** 仅审阅 `--judge-slice-out` 输出语义裁决 JSON（结构缺失/冗余、依赖/调用差异和 Stub 违规永远不可被豁免），并始终合并写入 **`.v0x/v0x_report.html`**（支持页面内切换任意历史轮次）。
    7. **双向修补与退出条件**：未收敛则由全新 **Agent 2** 在 `pure-baseline` 中做加法实现或减法删冗余（冻结模块只读）。同时满足以下 3 项即收敛进入 Stage 3：
       - `adjacent_steady_state == true`（相邻轮零未决键级差异；若第 1 轮对齐度 `< 100%`，必须跑第 2 轮确认稳态）
       - `alignment_score >= theta`
@@ -337,7 +336,7 @@ V0x 同时支持 **显式指令调用（`/v0x` / `$v0x`，推荐）** 与 **自�
    3. **Hook 4 零逻辑漂移验收**：`v0x freeze verify --target-dir . --lock-file .v0x/freeze_lock.json --json`，确认文档回填未篡改任何可执行 AST 或静态资源哈希。
    4. **交付独立五层测试与清理沙箱**：将 `.v0x/tests-sandbox/five_tier/` 交付至仓库测试目录，执行最终回归并运行 `v0x sandbox --cleanup --project-root . --json`。
    5. **Hook 5 隐私门禁**：`v0x privacy --project-root . --json` 必须退出 `0`（零 `error`）。
-   6. **渲染全链路代码追溯脑图**：`v0x prd mindmap --v0 ... --vn ... --diff-report ... --source-dir . --html-out .v0x/mindmap.html --json`。
+   6. **更新全链路代码追溯脑图页签**：`v0x prd mindmap --v0 ... --vn ... --diff-report ... --source-dir . --html-out .v0x/v0x_report.html --json`。
 
 ### 6.3 6 角色子智能体隔离矩阵
 
@@ -385,9 +384,9 @@ v0x prd merge --base .v0x/prd_v1.json --patch .v0x/prd_patch_r2.json \
   --slice-file .v0x/slice_r2.json --version-tag v2 --output .v0x/prd_v2.json --json
 v0x prd diff --v0 .v0x/prd_v0.json --prev .v0x/prd_v1.json --curr .v0x/prd_v2.json \
   --pure-dir .v0x/pure --freeze-state .v0x/freeze_state.json \
-  --judge-slice-out .v0x/judge_slice_r2.json --html-out .v0x/dual_diff_r2.html --json
+  --judge-slice-out .v0x/judge_slice_r2.json --html-out .v0x/v0x_report.html --json
 v0x prd mindmap --v0 .v0x/prd_v0.json --vn .v0x/prd_v2.json \
-  --diff-report .v0x/dual_diff_r2.json --source-dir . --html-out .v0x/mindmap.html --json
+  --diff-report .v0x/dual_diff_r2.json --source-dir . --html-out .v0x/v0x_report.html --json
 
 # 5. 模块冻结检查、Stage 3 锁定回写与 Hook 4 零逻辑漂移验收
 v0x freeze check-modules --pure-dir .v0x/pure --state-file .v0x/freeze_state.json --verify-only --json
@@ -416,9 +415,7 @@ v0x setup --global --target all --json
 | `.v0x/tests-sandbox/five_tier/` | Stage 2 持久化的五层测试（`L1_L2/`、`L3_L4/`、`L5_e2e/`） |
 | `.v0x/prd_schema.json` / `prd_baseline.json` / `prd_v0.json` / `prd_v<N>.json` | 统一 Schema 与各阶段 PRD JSON |
 | `.v0x/freeze_state.json` / `freeze_lock.json` | 模块两轮稳定冻结记录与阶段三 canonical AST 锁文件 |
-| **`.v0x/v0_prd_mindmap.html`** | **Stage 1 只读 `PRD V0x` 蓝图**（浏览器直接打开审阅确认） |
-| **`.v0x/dual_diff_r<N>.html`** | **Stage 2 每轮键级双重比对报告**（相邻轮 Diff + 基线 Diff + 冻结模块状态） |
-| **`.v0x/mindmap.html`** | **Stage 3 全链路代码追溯脑图**（`PRD V0x` ↔ `PRD VN` → 子模块 → 模块 → 类/类型 → 函数/方法 → 字段/全局/局部变量） |
+| **`.v0x/v0x_report.html`** | **全生命周期统一单文件 HTML 工作台**（顶部页签切换 PRD v0 蓝图 / 迭代 Diff 多轮切换 / 全链路代码追溯脑图：`PRD V0x` ↔ `PRD VN` → 子模块 → 模块 → 类/类型 → 函数/方法 → 字段/全局/局部变量） |
 
 ---
 

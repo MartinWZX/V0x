@@ -134,7 +134,7 @@ Inside any target project chat, simply type **`/v0x`** (or **`$v0x`** in Codex) 
 - **Stage 1**:
   - For existing repos, a fresh blind **Agent 3** first reverse-engineers `.v0x/prd_baseline.json` solely from pure code (never leaking your new prompt, comments, or docs). If you provided a prompt, it is then fused with the baseline PRD to surface deltas and conflicts.
   - Runs interactive **CLI Grill-me** (every question offers explicit options + 1 recommended choice), folding **alignment threshold $\theta$** (default `95%–98%`) and positive/negative boundaries together.
-  - Validates `.v0x/prd_v0.json` and renders read-only HTML blueprint **`.v0x/v0_prd_mindmap.html`** for your explicit confirmation before coding begins.
+  - Validates `.v0x/prd_v0.json` and renders read-only HTML blueprint into the single workbench **`.v0x/v0x_report.html`** for your explicit confirmation before coding begins.
 
 ### Step 3: Stage 2 Worktree-Anchored Pure-Code Convergence (`V1 → ... → VN`)
 
@@ -142,7 +142,7 @@ Every round operates directly inside `.v0x/worktrees/cli/pure-baseline`:
 1. **In-place purification & snapshot commit**: `v0x strip --sync-worktree --prune-dead --detect-stubs --fail-on-stubs --commit-message ...` (blocks stub/placeholder code).
 2. **Hook 3 freeze guard + 3-window 5-tier tests**: Persists tests under `.v0x/tests-sandbox/five_tier/` and executes `L1/L2`, `L3/L4` (`isolated`), and pure black-box `L5` E2E (`live-e2e`) with `--strict-tests`. Modules unchanged and passing for 2 consecutive rounds lock into `frozen_module_ids`.
 3. **Blind reverse `PRD Vn`**: Full slice on small repos; `v0x slice --since HEAD~1 --with-1hop` + `v0x prd merge` on large repos (pruning deleted modules).
-4. **Key-level Dual-Diff + semantic reconciliation + HTML**: Runs `v0x prd diff`; when needed, isolated **Agent 4** reconciles free-text wording equivalence via `--judgments` (never overriding structural, dependency, or stub diffs) and renders **`.v0x/dual_diff_r<N>.html`**.
+4. **Key-level Dual-Diff + semantic reconciliation + single HTML**: Runs `v0x prd diff`; when needed, isolated **Agent 4** reconciles free-text wording equivalence via `--judgments` (never overriding structural, dependency, or stub diffs) and upserts the round into **`.v0x/v0x_report.html`** with in-HTML round switching.
 5. **Bidirectional patching & exit**: Fresh **Agent 2** implements gaps or prunes redundancies (keeping frozen modules read-only) until `adjacent_steady_state == true`, `alignment_score >= theta`, and all 5 test tiers pass with zero stubs.
 
 ### Step 4: Stage 3 AST Freeze Lock, Docs Hydration & Final Delivery
@@ -150,7 +150,7 @@ Every round operates directly inside `.v0x/worktrees/cli/pure-baseline`:
 1. `v0x freeze lock --pure-dir .v0x/pure --lock-file .v0x/freeze_lock.json --sync-to . --json` snapshots canonical AST hashes and applies three-set sync back to the target workspace (preserving human-written docs and tests).
 2. Fresh **Agent 6** hydrates documentation (in Entry B, protects mature docs and updates only drifted sections).
 3. `v0x freeze verify` (Hook 4) enforces zero executable AST or static-asset drift.
-4. Delivers the 5-tier test suite, runs `v0x sandbox --cleanup`, enforces `v0x privacy --project-root . --json` (Hook 5), and renders the final traceability mindmap **`.v0x/mindmap.html`**.
+4. Delivers the 5-tier test suite, runs `v0x sandbox --cleanup`, enforces `v0x privacy --project-root . --json` (Hook 5), and updates **`.v0x/v0x_report.html`** with the final traceability mindmap tab.
 
 ### Per-Agent Installation Paths & Trigger Reference
 
@@ -164,10 +164,8 @@ Every round operates directly inside `.v0x/worktrees/cli/pure-baseline`:
 
 > You can also activate V0x implicitly with natural language (e.g., *"Use the V0x workflow to take over this repo with theta=98%"* or *"Run a 1-hop pure-code blind audit and privacy check"*).
 
-**Read-Only HTML Artifacts (open directly in any browser)**:
-- `.v0x/v0_prd_mindmap.html` — Stage 1 `PRD V0x` Blueprint
-- `.v0x/dual_diff_r<N>.html` — Stage 2 Per-Round Key-Level Dual-Diff
-- `.v0x/mindmap.html` — Stage 3 Full-Chain Code Traceability Mindmap (`PRD V0x` ↔ `PRD VN` → Submodules → Modules → Types → Functions/Methods → Fields/Globals/Locals)
+**Unified Single Read-Only HTML Artifact (open directly in any browser)**:
+- `.v0x/v0x_report.html` — Single self-contained HTML workbench across the whole lifecycle with top-level tabs (**PRD v0 Blueprint**, **Iteration Diffs** with in-HTML round switcher across Round 1..N, and **Traceability Mindmap**: `PRD V0x` ↔ `PRD VN` → Submodules → Modules → Types → Functions/Methods → Fields/Globals/Locals)
 
 ---
 
@@ -191,7 +189,7 @@ v0x slice --pure-dir .v0x/pure --modules app.py --with-1hop --json
 
 # 4. PRD validation & key-level Dual-Diff HTML
 v0x prd validate .v0x/prd_v0.json --json
-v0x prd diff --v0 .v0x/prd_v0.json --curr .v0x/prd_v1.json --pure-dir .v0x/pure --html-out .v0x/dual_diff_r1.html --json
+v0x prd diff --v0 .v0x/prd_v0.json --curr .v0x/prd_v1.json --pure-dir .v0x/pure --html-out .v0x/v0x_report.html --json
 
 # 5. Freeze guard, Stage-3 lock/sync & Hook 4 zero-drift verify
 v0x freeze check-modules --pure-dir .v0x/pure --state-file .v0x/freeze_state.json --verify-only --json
@@ -228,7 +226,7 @@ V0x/
     ├── engines/                  # test_runner, diff_engine, visualizer
     ├── integrations/             # skill_installer.py & manifests/AGENTS.md
     ├── skill/                    # SKILL.md & references/ (5 stage & isolation manuals)
-    └── templates/                # dual_diff_report.html & interactive_mindmap.html
+    └── templates/                # v0x_report.html (unified single-HTML workbench)
 ```
 
 > Legacy v0.1.0 (state machine, self-managed drivers, MCP server, live SSE dashboard) is archived under Git tag `v0.1.0-legacy`.
