@@ -310,7 +310,7 @@ V0x 同时支持 **显式指令调用（`/v0x` / `$v0x`，推荐）** 与 **自�
    - **入口 B**：**先**拉起全新盲测 **Agent 3**（严格隔离，禁止注入用户的新改造提示词、注释、文档与测试），客观逆向生成 `.v0x/prd_baseline.json`；若附带了 `<改造提示词>`，**再**将基线 PRD 与新提示词融合，标出新增、变更、删减与冲突点，进入 **CLI Grill-me**。
    - **对齐度阈值 $\theta$ 已融入 Grill-me 选项**（每题给出明确选项 + 1 条推荐建议）：
      - 推荐：`95%–98%`（默认 `98.0%`）
-     - 严格：`97%–99%`
+     - 严格：`97%–99%`（默认 `99.0%`）
      - 零差异绝对对齐：`100%`
      - 默认辅助参数：`max_rounds = 6`，`freeze_consecutive_rounds = 2`。
    - 产出并校验 `.v0x/prd_v0.json`（`v0x prd validate`），渲染只读 HTML 蓝图 **`.v0x/v0_prd_mindmap.html`**，经你**明确确认**后进入 Stage 2 编码（入口 A 先用 `--allow-empty` 初始化空 `pure-baseline` worktree）。

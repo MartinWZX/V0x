@@ -11,7 +11,7 @@ Act as **Agent 1 (Requirement Clarifier)** in CLI using structured multiple-choi
 - **Every question MUST provide explicit options and ONE `(Recommended)` option** for the user to confirm.
 - **Fold Alignment Threshold $\theta$ naturally into Grill-me** (unless the user already specified one in their prompt):
   - `(Recommended) 95%–98%（默认 98.0%，兼顾严格对齐与收敛效率）`
-  - `97%–99%（高严格度工程对齐）`
+  - `97%–99%（默认 99.0%，高严格度工程对齐）`
   - `100%（零差异绝对对齐）`
 - Clarify all ambiguous requirements, data/error/retry/concurrency semantics, conflicts, and explicit **negative boundaries** (what must NOT be built or changed).
 - Repeat Grill-me rounds only as needed until zero critical blind spots remain.

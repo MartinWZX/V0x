@@ -40,7 +40,7 @@ Once the user invokes `/v0x` (or `/v0x <提示词>`, `$v0x [提示词]` in Codex
      - **Second**, fuse `.v0x/prd_baseline.json` (existing code truth) **with** the user's `<提示词>` (desired additions, changes, refactorings, or removals), identify deltas/conflicts/integration boundaries, and enter **Stage 1 Grill-me** (**including alignment threshold $\theta$**) → lock fused `PRD V0x` (read-only HTML) → Stage 2 → Stage 3.
    - *Optional opt-in shortcut*: Only if the user explicitly asks for a lightweight read-only audit without code convergence (e.g., `/v0x audit` or "只做轻量体检不收敛"), run Phase 0 runtime check → targeted 1-hop pure-code blind review → `v0x privacy` gate.
 
-> **Integrated Grill-me Threshold Rule**: Do NOT ask users to memorize `--theta` flags. Fold alignment threshold $\theta$ directly into the Grill-me questions (unless the user already stated one in their prompt), recommending `95%–98%` (default `98.0%`), alongside `97%–99%` (strict) and `100%` (zero-diff strict). Auxiliary defaults: `max_rounds = 6`, `freeze_consecutive_rounds = 2`.
+> **Integrated Grill-me Threshold Rule**: Do NOT ask users to memorize `--theta` flags. Fold alignment threshold $\theta$ directly into the Grill-me questions (unless the user already stated one in their prompt), recommending `95%–98%` (default `98.0%`), alongside `97%–99%` (default `99.0%`, strict) and `100%` (zero-diff strict). Auxiliary defaults: `max_rounds = 6`, `freeze_consecutive_rounds = 2`.
 
 ## 1. Step-by-Step Reference Manuals (Load On Demand)
 

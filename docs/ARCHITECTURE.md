@@ -5,9 +5,9 @@ V0x adopts a **Skill-First + Deterministic Atomic Toolkit** architecture aligned
 ```text
 Host Agent (Antigravity / Claude Code / Cursor / Codex)
   └── V0x Agent Skill (v0x/skill/SKILL.md + references/*.md)
-        ├── Stage 0: CLI threshold θ config + auto-entry probe (`v0x strip --detect-only`)
+        ├── Stage 0: CLI auto-bootstrap + auto-entry probe (`v0x strip --detect-only`)
         ├── Stage 1: Entry A (greenfield) / Entry B (Phase 0 + worktree pure strip + blind reverse)
-        │            → CLI Grill-me clarification → PRD V0x read-only HTML confirmation
+        │            → CLI Grill-me clarification (incl. threshold θ & boundaries) → PRD V0x read-only HTML confirmation
         ├── Stage 2: Worktree-anchored pure-baseline loop (`.v0x/worktrees/cli/pure-baseline`)
         │            → In-place pure strip & commit (`--sync-worktree --fail-on-stubs`)
         │            → Hook 3 frozen guard + 3-window 5-tier tests (`--strict-tests`)
